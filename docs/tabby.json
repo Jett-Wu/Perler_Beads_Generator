@@ -1,0 +1,74 @@
+{
+  "version": "1.0.0",
+  "name": "Tabby",
+  "width": 29,
+  "height": 16,
+  "activeBrand": "MARD",
+  "paletteVersion": "mard-291-v1",
+  "cells": [
+    null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+    null, null, null, null, null, null, "mard-c18", "mard-c18", null, null, null, null, null, null, null, null, null, null, null, "mard-c18", "mard-c18", null, null, null, null, null, null, null, null,
+    null, null, null, null, null, null, "mard-c18", "mard-a6", "mard-c18", null, null, null, null, null, null, null, null, null, "mard-c18", "mard-a6", "mard-c18", null, null, null, "mard-f12", null, "mard-f12", null, null,
+    null, null, null, null, null, null, "mard-c18", "mard-f14", "mard-a6", "mard-c18", null, null, null, null, null, null, null, "mard-c18", "mard-a6", "mard-f14", "mard-c18", null, null, "mard-f12", "mard-f14", "mard-f12", "mard-f12", "mard-f12", null,
+    null, null, "mard-a20", null, null, null, "mard-c18", "mard-f14", "mard-f14", "mard-a6", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-a6", "mard-f14", "mard-f14", "mard-c18", null, null, "mard-f12", "mard-f12", "mard-f12", "mard-f12", "mard-f12", null,
+    null, "mard-a20", "mard-a20", "mard-a20", null, null, "mard-c18", "mard-f14", "mard-a6", "mard-a6", "mard-f13", "mard-a6", "mard-f13", "mard-a6", "mard-f13", "mard-a6", "mard-a6", "mard-f13", "mard-a6", "mard-f14", "mard-c18", null, null, null, "mard-f12", "mard-f12", "mard-f12", null, null,
+    null, null, "mard-a20", null, null, "mard-c18", "mard-a6", "mard-a6", "mard-a6", "mard-a6", "mard-f13", "mard-a6", "mard-h19", "mard-h19", "mard-h19", "mard-a6", "mard-f13", "mard-a6", "mard-a6", "mard-a6", "mard-a6", "mard-c18", null, null, null, "mard-f12", null, null, null,
+    null, null, null, null, null, "mard-c18", "mard-a6", "mard-a6", "mard-a6", "mard-a6", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-a6", "mard-a6", "mard-a6", "mard-a6", "mard-c18", null, null, null, null, null, null, null,
+    null, null, null, null, "mard-c18", "mard-a6", "mard-a6", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-a6", "mard-a6", "mard-c18", null, null, null, null, null, null,
+    null, null, null, null, "mard-c18", "mard-a6", "mard-h19", "mard-c18", "mard-c18", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-c18", "mard-c18", "mard-h19", "mard-a6", "mard-c18", null, null, null, null, null, null,
+    null, null, null, "mard-c18", "mard-c18", "mard-a6", "mard-h19", "mard-c18", "mard-c18", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-f14", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-c18", "mard-c18", "mard-h19", "mard-a6", "mard-c18", "mard-c18", null, "mard-b6", null, null, null,
+    null, null, null, null, "mard-c18", "mard-h19", "mard-f14", "mard-f14", "mard-h19", "mard-h19", "mard-h19", "mard-c18", "mard-h19", "mard-c18", "mard-h19", "mard-c18", "mard-h19", "mard-h19", "mard-h19", "mard-f14", "mard-f14", "mard-h19", "mard-c18", null, "mard-b6", "mard-b6", "mard-b6", null, null,
+    null, null, null, "mard-c18", "mard-c18", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-c18", "mard-h19", "mard-c18", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-c18", "mard-c18", null, "mard-b6", null, null, null,
+    null, null, null, null, null, "mard-c18", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-c18", null, null, null, null, null, null, null,
+    null, null, null, null, null, null, "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", null, null, null, null, null, null, null, null,
+    null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null
+  ],
+  "layers": [
+    {
+      "id": "base",
+      "name": "Pattern",
+      "customName": false,
+      "visible": true,
+      "locked": false,
+      "includeInUsage": true,
+      "opacity": 1,
+      "cells": [
+        null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+        null, null, null, null, null, null, "mard-c18", "mard-c18", null, null, null, null, null, null, null, null, null, null, null, "mard-c18", "mard-c18", null, null, null, null, null, null, null, null,
+        null, null, null, null, null, null, "mard-c18", "mard-a6", "mard-c18", null, null, null, null, null, null, null, null, null, "mard-c18", "mard-a6", "mard-c18", null, null, null, "mard-f12", null, "mard-f12", null, null,
+        null, null, null, null, null, null, "mard-c18", "mard-f14", "mard-a6", "mard-c18", null, null, null, null, null, null, null, "mard-c18", "mard-a6", "mard-f14", "mard-c18", null, null, "mard-f12", "mard-f14", "mard-f12", "mard-f12", "mard-f12", null,
+        null, null, "mard-a20", null, null, null, "mard-c18", "mard-f14", "mard-f14", "mard-a6", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-a6", "mard-f14", "mard-f14", "mard-c18", null, null, "mard-f12", "mard-f12", "mard-f12", "mard-f12", "mard-f12", null,
+        null, "mard-a20", "mard-a20", "mard-a20", null, null, "mard-c18", "mard-f14", "mard-a6", "mard-a6", "mard-f13", "mard-a6", "mard-f13", "mard-a6", "mard-f13", "mard-a6", "mard-a6", "mard-f13", "mard-a6", "mard-f14", "mard-c18", null, null, null, "mard-f12", "mard-f12", "mard-f12", null, null,
+        null, null, "mard-a20", null, null, "mard-c18", "mard-a6", "mard-a6", "mard-a6", "mard-a6", "mard-f13", "mard-a6", "mard-h19", "mard-h19", "mard-h19", "mard-a6", "mard-f13", "mard-a6", "mard-a6", "mard-a6", "mard-a6", "mard-c18", null, null, null, "mard-f12", null, null, null,
+        null, null, null, null, null, "mard-c18", "mard-a6", "mard-a6", "mard-a6", "mard-a6", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-a6", "mard-a6", "mard-a6", "mard-a6", "mard-c18", null, null, null, null, null, null, null,
+        null, null, null, null, "mard-c18", "mard-a6", "mard-a6", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-a6", "mard-a6", "mard-c18", null, null, null, null, null, null,
+        null, null, null, null, "mard-c18", "mard-a6", "mard-h19", "mard-c18", "mard-c18", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-c18", "mard-c18", "mard-h19", "mard-a6", "mard-c18", null, null, null, null, null, null,
+        null, null, null, "mard-c18", "mard-c18", "mard-a6", "mard-h19", "mard-c18", "mard-c18", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-f14", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-c18", "mard-c18", "mard-h19", "mard-a6", "mard-c18", "mard-c18", null, "mard-b6", null, null, null,
+        null, null, null, null, "mard-c18", "mard-h19", "mard-f14", "mard-f14", "mard-h19", "mard-h19", "mard-h19", "mard-c18", "mard-h19", "mard-c18", "mard-h19", "mard-c18", "mard-h19", "mard-h19", "mard-h19", "mard-f14", "mard-f14", "mard-h19", "mard-c18", null, "mard-b6", "mard-b6", "mard-b6", null, null,
+        null, null, null, "mard-c18", "mard-c18", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-c18", "mard-h19", "mard-c18", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-c18", "mard-c18", null, "mard-b6", null, null, null,
+        null, null, null, null, null, "mard-c18", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-h19", "mard-c18", null, null, null, null, null, null, null,
+        null, null, null, null, null, null, "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", "mard-c18", null, null, null, null, null, null, null, null,
+        null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null
+      ]
+    }
+  ],
+  "activeLayerId": "base",
+  "settings": {
+    "showGrid": true,
+    "showCoordinates": true,
+    "showPegboardBoundaries": true,
+    "showLayerOverlap": false,
+    "showActiveLayerOnly": false,
+    "showColorCodes": false,
+    "beadDisplayMode": "bead",
+    "beadsPerPack": 500,
+    "rightClickAction": "pan"
+  },
+  "boardSettings": {
+    "boardWidth": 52,
+    "boardHeight": 52,
+    "showBoardIds": true
+  },
+  "createdAt": "2026-12-18T10:25:57.782Z",
+  "updatedAt": "2026-12-18T10:25:57.784Z"
+}

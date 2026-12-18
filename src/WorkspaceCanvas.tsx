@@ -1,13 +1,8 @@
 import { getColor } from './palette';
-import type { ArrowKind, BeadLayer, BeadProject, ClipboardPattern, CopyMode, MirrorDirection, MoveMode, RemoveMode, ShapeFillMode, ShapeKind, TextDirection, ToolId } from './types';
+import { withCells } from './project';
+import type { ArrowKind, BeadProject, ClipboardPattern, CopyMode, MirrorDirection, MoveMode, PaletteColor, RemoveMode, ShapeFillMode, ShapeKind, TextDirection, ToolId } from './types';
 
-const { useEffect, useMemo, useRef, useState } = React;
-
-type HoverCell = {
-  x: number;
-  y: number;
-  colorId: string | null;
-};
+const { useEffect, useLayoutEffect, useMemo, useRef, useState } = React;
 
 type PointerGridPoint = {
   cell: { x: number; y: number } | null;
@@ -39,7 +34,6 @@ type Props = {
   selectedColorId: string;
   highlightedColorId: string | null;
   highlightedCellIndices: number[];
-  formatColorCode?: (colorId: string) => string;
   tool: ToolId;
   eraserSize: number;
   moveMode: MoveMode;
@@ -73,8 +67,13 @@ type Props = {
   onCopyPattern: (pattern: ClipboardPattern, switchToPaste?: boolean) => void;
   onCopySelectionChange: (indices: number[], pattern: ClipboardPattern | null) => void;
   onPastePattern: () => void;
-  onPickColor: (colorId: string) => void;
-  onHover: (cell: HoverCell | null) => void;
+  onPickColor: (colorId: string, temporary?: boolean) => void;
+  onGuidePick?: (colorId: string, row: number) => void;
+  guideRow?: number;
+  emptyLabel: string;
+  zoomInLabel: string;
+  zoomOutLabel: string;
+  dark: boolean;
   fitLabel: string;
   canEdit: boolean;
   lockedHint: string;
@@ -85,7 +84,6 @@ export default function WorkspaceCanvas({
   selectedColorId,
   highlightedColorId,
   highlightedCellIndices,
-  formatColorCode,
   tool,
   eraserSize,
   moveMode,
@@ -120,7 +118,12 @@ export default function WorkspaceCanvas({
   onCopySelectionChange,
   onPastePattern,
   onPickColor,
-  onHover,
+  onGuidePick,
+  guideRow,
+  emptyLabel,
+  zoomInLabel,
+  zoomOutLabel,
+  dark,
   fitLabel,
   canEdit,
   lockedHint,
@@ -128,46 +131,54 @@ export default function WorkspaceCanvas({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const draftCellsRef = useRef<Array<string | null>>(getActiveLayerCells(project));
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [viewport, setViewport] = useState({ width: 0, height: 0, dpr: 1 });
+  const [manualView, setManualView] = useState<{ zoom: number; pan: { x: number; y: number } } | null>(null);
   const [isSpaceDown, setIsSpaceDown] = useState(false);
+  const [isAltDown, setIsAltDown] = useState(false);
   const [hoverPoint, setHoverPoint] = useState<PointerGridPoint | null>(null);
   const [shapeDraft, setShapeDraft] = useState<ShapeDraft | null>(null);
+  const [movePreview, setMovePreview] = useState<BeadProject | null>(null);
   const [referenceImage, setReferenceImage] = useState<HTMLImageElement | null>(null);
-  const [activePointerMode, setActivePointerMode] = useState<'pan' | 'rightErase' | 'move' | 'shape' | 'reference' | null>(null);
+  const [activePointerMode, setActivePointerMode] = useState<'pan' | 'draw' | 'rightErase' | 'move' | 'shape' | 'reference' | null>(null);
   const pointerRef = useRef({
-    drawing: false,
+    pointerId: null as number | null,
+    committed: false,
+    stroke: null as PointerGridPoint | null,
+    shape: null as ShapeDraft | null,
     panning: false,
-    erasing: false,
-    singleCellErasing: false,
-    movingPattern: false,
+    guideTap: false,
+    rightErase: false,
+    move: null as ReturnType<typeof startMove> | null,
     draggingReference: false,
     copySelecting: false,
-    shaping: false,
-    pointerId: 0,
     lastX: 0,
     lastY: 0,
     lastCellX: -1,
     lastCellY: -1,
-    lastGridX: 0,
-    lastGridY: 0,
-    moveStartCellX: 0,
-    moveStartCellY: 0,
-    moveLastDx: 0,
-    moveLastDy: 0,
-    moveOriginCells: [] as Array<string | null>,
-    moveSelectionIndices: [] as number[],
     referenceOffsetX: 0,
     referenceOffsetY: 0,
     copySelectionAction: 'add' as 'add' | 'remove',
     copySelectionSet: new Set<number>(),
-    shapeStartCellX: 0,
-    shapeStartCellY: 0,
-    shapeLastCellX: 0,
-    shapeLastCellY: 0,
   });
 
   const cellSize = 18;
+  const shortWide = viewport.height < 260 && viewport.width > viewport.height * 1.8;
+  const marginY = shortWide ? 24 : Math.min(56, viewport.height * 0.18);
+  const fitZoom = Math.min(
+    2.4,
+    Math.max(viewport.width * 0.8, viewport.width - 88) / (project.width * cellSize),
+    Math.max(1, viewport.height - marginY * 2) / (project.height * cellSize),
+  );
+  const zoom = manualView?.zoom ?? fitZoom;
+  const pitch = cellSize * zoom;
+  const pan = manualView ? constrainPan(manualView.pan, zoom) : {
+    x: (viewport.width - project.width * cellSize * zoom) / 2,
+    y: (viewport.height - project.height * cellSize * zoom) / 2,
+  };
+  const hoverCell = hoverPoint?.cell;
+  const sampling = isAltDown && !isSpaceDown && !onGuidePick && !referenceImageAdjusting && !activePointerMode;
+  // During a move, hovering a neighbouring bead must not extend the selection.
+  const previewPoint = tool === 'pencil' || tool === 'pan' || sampling || activePointerMode === 'move' ? null : hoverPoint;
   const referenceImageOptions = useMemo<ReferenceImageRenderOptions>(
     () => ({
       image: referenceImage,
@@ -182,14 +193,27 @@ export default function WorkspaceCanvas({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target;
+      if (event.isComposing || (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"]')))) return;
       if (event.code === 'Space') setIsSpaceDown(true);
+      if (event.key === 'Alt') setIsAltDown(true);
+      if (event.key === 'Escape' || ((event.ctrlKey || event.metaKey) && /^[zy]$/i.test(event.key))) resetPointer();
     };
     const onKeyUp = (event: KeyboardEvent) => {
       if (event.code === 'Space') setIsSpaceDown(false);
+      if (event.key === 'Alt') setIsAltDown(false);
     };
+    const onBlur = () => {
+      setIsSpaceDown(false);
+      setIsAltDown(false);
+      setHoverPoint(null);
+      resetPointer();
+    };
+    window.addEventListener('blur', onBlur);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     return () => {
+      window.removeEventListener('blur', onBlur);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
@@ -214,68 +238,134 @@ export default function WorkspaceCanvas({
     };
   }, [referenceImageUrl]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const wrapper = wrapperRef.current;
     if (!wrapper) return;
-    fitToWindow();
-  }, [project.width, project.height, cellSize]);
-
-  useEffect(() => {
-    draftCellsRef.current = getActiveLayerCells(project);
-    const canvas = canvasRef.current;
-    const wrapper = wrapperRef.current;
-    if (!canvas || !wrapper) return;
-    const context = canvas.getContext('2d');
-    if (!context) return;
-    const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.floor(wrapper.clientWidth * dpr);
-    canvas.height = Math.floor(wrapper.clientHeight * dpr);
-    canvas.style.width = `${wrapper.clientWidth}px`;
-    canvas.style.height = `${wrapper.clientHeight}px`;
-    context.setTransform(dpr, 0, 0, dpr, 0, 0);
-    drawPattern(context, project, cellSize, zoom, pan, highlightedColorId, highlightedCellIndices, tool, selectedColorId, eraserSize, moveMode, removeMode, mirrorMode, clipboardPattern, copyMode, copySelectionIndices, shapeDraft, hoverPoint, canEdit, referenceImageOptions, textToolValue, textToolDirection, textToolSize, textToolSpacing, formatColorCode);
-  }, [project, cellSize, zoom, pan, highlightedColorId, highlightedCellIndices, tool, selectedColorId, eraserSize, moveMode, removeMode, mirrorMode, clipboardPattern, copyMode, copySelectionIndices, shapeKind, shapeDraft, hoverPoint, canEdit, referenceImageOptions, textToolValue, textToolDirection, textToolSize, textToolSpacing, formatColorCode]);
-
-  useEffect(() => {
-    const observer = new ResizeObserver(() => {
-      const canvas = canvasRef.current;
-      const wrapper = wrapperRef.current;
-      if (!canvas || !wrapper) return;
+    let previous = { width: 0, height: 0, dpr: 0 };
+    const resize = () => {
+      const width = wrapper.clientWidth;
+      const height = wrapper.clientHeight;
       const dpr = window.devicePixelRatio || 1;
-      canvas.width = Math.floor(wrapper.clientWidth * dpr);
-      canvas.height = Math.floor(wrapper.clientHeight * dpr);
-      canvas.style.width = `${wrapper.clientWidth}px`;
-      canvas.style.height = `${wrapper.clientHeight}px`;
-      const context = canvas.getContext('2d');
-      if (context) {
-        context.setTransform(dpr, 0, 0, dpr, 0, 0);
-        drawPattern(context, project, cellSize, zoom, pan, highlightedColorId, highlightedCellIndices, tool, selectedColorId, eraserSize, moveMode, removeMode, mirrorMode, clipboardPattern, copyMode, copySelectionIndices, shapeDraft, hoverPoint, canEdit, referenceImageOptions, textToolValue, textToolDirection, textToolSize, textToolSpacing, formatColorCode);
+      if (previous.width === width && previous.height === height && previous.dpr === dpr) return;
+      const dx = (width - previous.width) / 2;
+      const dy = (height - previous.height) / 2;
+      previous = { width, height, dpr };
+      setViewport(previous);
+      setManualView((view) => view && { zoom: view.zoom, pan: { x: view.pan.x + dx, y: view.pan.y + dy } });
+      setHoverPoint(null);
+    };
+    // React's delegated wheel listener is passive. Keep trackpad zoom on the board.
+    const preventScroll = (event: WheelEvent) => event.preventDefault();
+    wrapper.addEventListener('wheel', preventScroll, { passive: false });
+    const observer = new ResizeObserver(resize);
+    resize();
+    observer.observe(wrapper);
+    window.addEventListener('resize', resize);
+    return () => {
+      wrapper.removeEventListener('wheel', preventScroll);
+      observer.disconnect();
+      window.removeEventListener('resize', resize);
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    setManualView(null);
+    setHoverPoint(null);
+  }, [project.width, project.height]);
+
+  const guiding = !!onGuidePick;
+  useLayoutEffect(resetPointer, [tool, canEdit, guiding, project.activeLayerId, project.width, project.height]);
+
+  useLayoutEffect(() => {
+    if (pointerRef.current.move || pointerRef.current.guideTap) resetPointer();
+    draftCellsRef.current = getActiveLayerCells(project);
+  }, [project]);
+
+  // Reveal the nearest target once on selection. Subsequent pans and zooms stay manual.
+  useLayoutEffect(() => {
+    const wrapper = wrapperRef.current;
+    if (!wrapper || !guiding || !manualView || !highlightedColorId) return;
+    const controls = Array.from(wrapper.querySelectorAll<HTMLElement>('.board-chip, .zoom-controls'), (node) => ({
+      x: node.offsetLeft, y: node.offsetTop, width: node.offsetWidth, height: node.offsetHeight,
+    }));
+    // Leave room for the small-target ring when bringing a bead into view.
+    const margin = pitch < 7 ? 6 : 0;
+    const revealDelta = (position: number, min: number, max: number) => {
+      const delta = Math.max(min, Math.min(max - pitch, position)) - position;
+      return delta + Math.sign(delta) * margin;
+    };
+    const start = (guideRow ?? 0) * project.width;
+    const end = guideRow === undefined ? project.cells.length : start + project.width;
+    let nearest = pan;
+    let distance = Infinity;
+    for (let i = start; i < end; i++) {
+      if (project.cells[i] !== highlightedColorId) continue;
+      const x = pan.x + (i % project.width) * pitch;
+      const y = pan.y + Math.floor(i / project.width) * pitch;
+      const dx = revealDelta(x, 0, viewport.width);
+      let top = 0, bottom = viewport.height;
+      for (const box of controls) {
+        if (x + dx + pitch + margin <= box.x || x + dx - margin >= box.x + box.width) continue;
+        if (box.y < viewport.height / 2) top = box.y + box.height;
+        else bottom = Math.min(bottom, box.y);
       }
-      setPan((current) => {
-        const next = constrainPan(current, zoom);
-        return almostSamePoint(current, next) ? current : next;
-      });
-    });
-    if (wrapperRef.current) observer.observe(wrapperRef.current);
-    return () => observer.disconnect();
-  }, [project, cellSize, zoom, pan, highlightedColorId, highlightedCellIndices, tool, selectedColorId, eraserSize, moveMode, removeMode, mirrorMode, clipboardPattern, copyMode, copySelectionIndices, shapeKind, shapeDraft, hoverPoint, canEdit, referenceImageOptions, textToolValue, textToolDirection, textToolSize, textToolSpacing, formatColorCode]);
+      const dy = revealDelta(y, top, bottom);
+      if (!dx && !dy) return;
+      const d = dx * dx + dy * dy;
+      if (d < distance) {
+        distance = d;
+        nearest = { x: pan.x + dx, y: pan.y + dy };
+      }
+    }
+    if (nearest !== pan) {
+      setManualView({ zoom, pan: nearest });
+      setHoverPoint(null);
+    }
+  }, [guiding, highlightedColorId, guideRow, viewport]);
+
+  const canvasProject = movePreview ?? project;
+  const lastRow = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    lastRow.current = undefined;
+  }, [canvasProject, viewport, dark, zoom, pan.x, pan.y]);
+
+  useLayoutEffect(() => {
+    const context = canvasRef.current?.getContext('2d');
+    if (!context || !viewport.width || !viewport.height) return;
+    context.setTransform(viewport.dpr, 0, 0, viewport.dpr, 0, 0);
+    drawPattern(context, canvasProject, dark, cellSize, zoom, pan, highlightedColorId, highlightedCellIndices, tool, selectedColorId, eraserSize, moveMode, removeMode, mirrorMode, clipboardPattern, copyMode, copySelectionIndices, shapeDraft, previewPoint, canEdit, referenceImageOptions, textToolValue, textToolDirection, textToolSize, textToolSpacing, guideRow, lastRow.current);
+    lastRow.current = guideRow;
+  }, [canvasProject, viewport, dark, cellSize, zoom, pan.x, pan.y, highlightedColorId, highlightedCellIndices, tool, selectedColorId, eraserSize, moveMode, removeMode, mirrorMode, clipboardPattern, copyMode, copySelectionIndices, shapeDraft, previewPoint, canEdit, referenceImageOptions, textToolValue, textToolDirection, textToolSize, textToolSpacing, guideRow]);
+
+  // Only the first actual edit in a gesture should consume an undo step.
+  function commitCells(next: Array<string | null>) {
+    const previous = draftCellsRef.current;
+    if (!next.some((value, i) => value !== previous[i])) return false;
+    if (!pointerRef.current.committed) {
+      onCommitStart();
+      pointerRef.current.committed = true;
+    }
+    draftCellsRef.current = next;
+    onCellsChange(next);
+    return true;
+  }
 
   function handlePointerDown(event: React.PointerEvent<HTMLCanvasElement>) {
+    if (pointerRef.current.pointerId !== null || !event.isPrimary) {
+      if (onGuidePick) resetPointer();
+      return;
+    }
     const point = canvasToGridPoint(event.clientX, event.clientY);
     const cell = point?.cell ?? null;
+    const temporary = event.altKey && event.button === 0 && tool !== 'eyedropper';
     const rightClickAction = tool === 'pencil' ? project.settings.rightClickAction : 'pan';
+    if (event.pointerType === 'touch') setHoverPoint(null);
     pointerRef.current.pointerId = event.pointerId;
     pointerRef.current.lastX = event.clientX;
     pointerRef.current.lastY = event.clientY;
-    pointerRef.current.erasing = false;
-    pointerRef.current.singleCellErasing = false;
-    pointerRef.current.movingPattern = false;
-    pointerRef.current.draggingReference = false;
-    pointerRef.current.copySelecting = false;
-    pointerRef.current.shaping = false;
     event.currentTarget.setPointerCapture(event.pointerId);
 
-    if (referenceImageAdjusting && referenceImageVisible && event.button === 0) {
+    if (!onGuidePick && referenceImageAdjusting && referenceImageVisible && event.button === 0) {
       pointerRef.current.draggingReference = true;
       pointerRef.current.referenceOffsetX = referenceImageOffset.x;
       pointerRef.current.referenceOffsetY = referenceImageOffset.y;
@@ -283,32 +373,25 @@ export default function WorkspaceCanvas({
       return;
     }
 
-    if (tool === 'pan' || event.button === 1 || isSpaceDown || (event.button === 2 && rightClickAction === 'pan')) {
+    if (onGuidePick || (tool === 'pan' && !temporary) || event.button === 1 || isSpaceDown || (event.button === 2 && rightClickAction === 'pan')) {
+      pointerRef.current.guideTap = guiding && event.button === 0 && !isSpaceDown;
       pointerRef.current.panning = true;
       setActivePointerMode('pan');
       return;
     }
 
-    if (!cell) return;
+    if (!point || !cell) return;
     if (event.button === 2 && rightClickAction === 'erase') {
       if (!canEdit) return;
       setActivePointerMode('rightErase');
-      onCommitStart();
-      draftCellsRef.current = getActiveLayerCells(project).slice();
-      pointerRef.current.drawing = true;
-      pointerRef.current.erasing = true;
-      pointerRef.current.singleCellErasing = true;
-      pointerRef.current.lastCellX = cell.x;
-      pointerRef.current.lastCellY = cell.y;
-      pointerRef.current.lastGridX = point?.gridX ?? cell.x + 0.5;
-      pointerRef.current.lastGridY = point?.gridY ?? cell.y + 0.5;
-      applyTool(cell.x, cell.y, pointerRef.current.lastGridX, pointerRef.current.lastGridY);
+      pointerRef.current.rightErase = true;
+      drawStroke(point);
       return;
     }
 
-    if (tool === 'eyedropper') {
+    if (tool === 'eyedropper' || temporary) {
       const colorId = getTopVisibleColor(project, cell.y * project.width + cell.x);
-      if (colorId) onPickColor(colorId);
+      if (colorId && getColor(colorId)) onPickColor(colorId, temporary || undefined);
       return;
     }
 
@@ -318,7 +401,6 @@ export default function WorkspaceCanvas({
       if (!activeCells[startIndex]) return;
       if (copyMode === 'selection') {
         const selected = new Set(copySelectionIndices);
-        pointerRef.current.drawing = true;
         pointerRef.current.copySelecting = true;
         pointerRef.current.copySelectionAction = selected.has(startIndex) ? 'remove' : 'add';
         pointerRef.current.copySelectionSet = selected;
@@ -333,6 +415,8 @@ export default function WorkspaceCanvas({
       return;
     }
 
+    if (!canEdit) return;
+
     if (tool === 'recolor') {
       const sourceColorId = getTopVisibleColor(project, cell.y * project.width + cell.x);
       if (!sourceColorId || sourceColorId === selectedColorId) return;
@@ -340,14 +424,10 @@ export default function WorkspaceCanvas({
       return;
     }
 
-    if (!canEdit) return;
-
     if (tool === 'paste') {
       if (!clipboardPattern) return;
       const next = pasteClipboardPattern(getActiveLayerCells(project), project.width, project.height, clipboardPattern, cell.x, cell.y);
-      onCommitStart();
-      onCellsChange(next);
-      onPastePattern();
+      if (commitCells(next)) onPastePattern();
       return;
     }
 
@@ -355,22 +435,7 @@ export default function WorkspaceCanvas({
       const activeCells = getActiveLayerCells(project);
       const startIndex = cell.y * project.width + cell.x;
       if (!activeCells[startIndex]) return;
-      const selectionIndices =
-        moveMode === 'partial'
-          ? collectConnectedOccupiedIndices(activeCells, project.width, project.height, cell.x, cell.y)
-          : [];
-      onCommitStart();
-      draftCellsRef.current = activeCells.slice();
-      pointerRef.current.drawing = true;
-      pointerRef.current.movingPattern = true;
-      pointerRef.current.lastGridX = point?.gridX ?? cell.x + 0.5;
-      pointerRef.current.lastGridY = point?.gridY ?? cell.y + 0.5;
-      pointerRef.current.moveStartCellX = Math.floor(point?.gridX ?? cell.x);
-      pointerRef.current.moveStartCellY = Math.floor(point?.gridY ?? cell.y);
-      pointerRef.current.moveLastDx = 0;
-      pointerRef.current.moveLastDy = 0;
-      pointerRef.current.moveOriginCells = activeCells.slice();
-      pointerRef.current.moveSelectionIndices = selectionIndices;
+      pointerRef.current.move = startMove(activeCells, project.width, project.height, cell, moveMode);
       setActivePointerMode('move');
       return;
     }
@@ -384,28 +449,13 @@ export default function WorkspaceCanvas({
           ? collectConnectedOccupiedIndices(activeCells, project.width, project.height, cell.x, cell.y)
           : [];
       const next = mirrorCells(activeCells, project.width, project.height, mirrorDirection, selectionIndices);
-      if (next === activeCells) return;
-      onCommitStart();
-      onCellsChange(next);
+      commitCells(next);
       return;
     }
 
     if (tool === 'shape') {
-      onCommitStart();
-      draftCellsRef.current = getActiveLayerCells(project).slice();
-      pointerRef.current.drawing = true;
-      pointerRef.current.shaping = true;
-      pointerRef.current.shapeStartCellX = cell.x;
-      pointerRef.current.shapeStartCellY = cell.y;
-      pointerRef.current.shapeLastCellX = cell.x;
-      pointerRef.current.shapeLastCellY = cell.y;
-      setShapeDraft({
-        kind: shapeKind,
-        fillMode: shapeFillMode,
-        arrowKind,
-        start: { x: cell.x, y: cell.y },
-        end: { x: cell.x, y: cell.y },
-      });
+      pointerRef.current.shape = { kind: shapeKind, fillMode: shapeFillMode, arrowKind, start: cell, end: cell };
+      setShapeDraft(pointerRef.current.shape);
       setActivePointerMode('shape');
       return;
     }
@@ -417,15 +467,12 @@ export default function WorkspaceCanvas({
       indices.forEach((index) => {
         next[index] = selectedColorId;
       });
-      onCommitStart();
-      onCellsChange(next);
+      commitCells(next);
       return;
     }
 
-    onCommitStart();
-    draftCellsRef.current = getActiveLayerCells(project).slice();
     if (tool === 'fill') {
-      onCellsChange(floodFill(getActiveLayerCells(project), project.width, project.height, cell.x, cell.y, selectedColorId));
+      commitCells(floodFill(getActiveLayerCells(project), project.width, project.height, cell.x, cell.y, selectedColorId));
       return;
     }
 
@@ -443,155 +490,130 @@ export default function WorkspaceCanvas({
       indices.forEach((index) => {
         next[index] = null;
       });
-      onCellsChange(next);
+      commitCells(next);
       return;
     }
 
-    pointerRef.current.drawing = true;
-    pointerRef.current.lastCellX = cell.x;
-    pointerRef.current.lastCellY = cell.y;
-    pointerRef.current.lastGridX = point?.gridX ?? cell.x + 0.5;
-    pointerRef.current.lastGridY = point?.gridY ?? cell.y + 0.5;
-    applyTool(cell.x, cell.y, pointerRef.current.lastGridX, pointerRef.current.lastGridY);
+    setActivePointerMode('draw');
+    drawStroke(point);
   }
 
   function handlePointerMove(event: React.PointerEvent<HTMLCanvasElement>) {
-    if (pointerRef.current.draggingReference) {
-      const dx = (event.clientX - pointerRef.current.lastX) / (cellSize * zoom);
-      const dy = (event.clientY - pointerRef.current.lastY) / (cellSize * zoom);
-      pointerRef.current.lastX = event.clientX;
-      pointerRef.current.lastY = event.clientY;
-      pointerRef.current.referenceOffsetX += dx;
-      pointerRef.current.referenceOffsetY += dy;
-      onReferenceOffsetChange({
-        x: pointerRef.current.referenceOffsetX,
-        y: pointerRef.current.referenceOffsetY,
+    const pointer = pointerRef.current;
+    if (!event.isPrimary || (pointer.pointerId !== null && pointer.pointerId !== event.pointerId)) return;
+    const dx = event.clientX - pointer.lastX;
+    const dy = event.clientY - pointer.lastY;
+    if (pointer.guideTap) {
+      // Keep the initial point until movement clearly becomes a drag.
+      if (Math.hypot(dx, dy) < (event.pointerType === 'touch' ? 8 : 4)) return;
+      pointer.guideTap = false;
+    }
+    pointer.lastX = event.clientX;
+    pointer.lastY = event.clientY;
+    if (pointer.draggingReference) {
+      pointer.referenceOffsetX += dx / (cellSize * zoom);
+      pointer.referenceOffsetY += dy / (cellSize * zoom);
+      onReferenceOffsetChange({ x: pointer.referenceOffsetX, y: pointer.referenceOffsetY });
+      return;
+    }
+
+    if (pointer.panning) {
+      setHoverPoint(null);
+      setManualView((current) => {
+        const origin = current ? constrainPan(current.pan, current.zoom) : pan;
+        return { zoom, pan: constrainPan({ x: origin.x + dx, y: origin.y + dy }, zoom) };
       });
       return;
     }
 
-    if (pointerRef.current.panning) {
-      const dx = event.clientX - pointerRef.current.lastX;
-      const dy = event.clientY - pointerRef.current.lastY;
-      pointerRef.current.lastX = event.clientX;
-      pointerRef.current.lastY = event.clientY;
-      setPan((current) => constrainPan({ x: current.x + dx, y: current.y + dy }, zoom));
-      return;
+    const point = canvasToGridPoint(event.clientX, event.clientY, pointer.pointerId !== null);
+    const cell = point?.cell;
+    if (event.pointerType !== 'touch' || tool !== 'pencil') {
+      setHoverPoint((prev) =>
+        tool !== 'eraser' && prev?.cell?.x === cell?.x && prev?.cell?.y === cell?.y ? prev : point,
+      );
     }
-
-    const point = canvasToGridPoint(event.clientX, event.clientY, pointerRef.current.movingPattern);
-    const cell = point?.cell ?? null;
-    setHoverPoint(point);
-    onHover(cell ? { ...cell, colorId: getTopVisibleColor(project, cell.y * project.width + cell.x) } : null);
-    if (pointerRef.current.copySelecting) {
-      if (cell) {
-        applyCopySelection(linePoints(pointerRef.current.lastCellX, pointerRef.current.lastCellY, cell.x, cell.y));
-        pointerRef.current.lastCellX = cell.x;
-        pointerRef.current.lastCellY = cell.y;
-      }
-      return;
-    }
-    if (pointerRef.current.drawing && point) {
-      if (pointerRef.current.shaping && cell) {
-        if (cell.x !== pointerRef.current.shapeLastCellX || cell.y !== pointerRef.current.shapeLastCellY) {
-          pointerRef.current.shapeLastCellX = cell.x;
-          pointerRef.current.shapeLastCellY = cell.y;
-          setShapeDraft({
-            kind: shapeKind,
-            fillMode: shapeFillMode,
-            arrowKind,
-            start: { x: pointerRef.current.shapeStartCellX, y: pointerRef.current.shapeStartCellY },
-            end: { x: cell.x, y: cell.y },
-          });
-        }
-        return;
-      }
-      if (pointerRef.current.movingPattern) {
-        const proposedDx = Math.floor(point.gridX) - pointerRef.current.moveStartCellX;
-        const proposedDy = Math.floor(point.gridY) - pointerRef.current.moveStartCellY;
-        const originCells = pointerRef.current.moveOriginCells.length > 0 ? pointerRef.current.moveOriginCells : draftCellsRef.current;
-        const { dx, dy } = clampShiftDelta(originCells, project.width, project.height, proposedDx, proposedDy, pointerRef.current.moveSelectionIndices);
-        if (
-          pointerRef.current.moveSelectionIndices.length > 0 &&
-          !canShiftSelection(originCells, project.width, project.height, dx, dy, pointerRef.current.moveSelectionIndices)
-        ) {
-          return;
-        }
-        if (dx !== pointerRef.current.moveLastDx || dy !== pointerRef.current.moveLastDy) {
-          pointerRef.current.moveLastDx = dx;
-          pointerRef.current.moveLastDy = dy;
-          onCellsChange(shiftCells(originCells, project.width, project.height, dx, dy, pointerRef.current.moveSelectionIndices));
-        }
-        return;
-      }
-      if (tool === 'eraser' && !pointerRef.current.singleCellErasing) {
-        drawBrushLine(pointerRef.current.lastGridX, pointerRef.current.lastGridY, point.gridX, point.gridY);
-        pointerRef.current.lastGridX = point.gridX;
-        pointerRef.current.lastGridY = point.gridY;
-        if (cell) {
-          pointerRef.current.lastCellX = cell.x;
-          pointerRef.current.lastCellY = cell.y;
-        }
-        return;
-      }
-      if (cell) {
-        drawLine(
-          pointerRef.current.lastCellX,
-          pointerRef.current.lastCellY,
-          cell.x,
-          cell.y,
-          pointerRef.current.lastGridX,
-          pointerRef.current.lastGridY,
-          point.gridX,
-          point.gridY,
-        );
-        pointerRef.current.lastCellX = cell.x;
-        pointerRef.current.lastCellY = cell.y;
-        pointerRef.current.lastGridX = point.gridX;
-        pointerRef.current.lastGridY = point.gridY;
-      }
+    if (!point || pointer.pointerId === null) return;
+    const x = Math.floor(point.gridX);
+    const y = Math.floor(point.gridY);
+    if (pointer.copySelecting) {
+      applyCopySelection(linePoints(pointer.lastCellX, pointer.lastCellY, x, y));
+      pointer.lastCellX = x;
+      pointer.lastCellY = y;
+    } else if (pointer.shape) {
+      const end = {
+        x: Math.max(0, Math.min(project.width - 1, x)),
+        y: Math.max(0, Math.min(project.height - 1, y)),
+      };
+      if (end.x === pointer.shape.end.x && end.y === pointer.shape.end.y) return;
+      pointer.shape = { ...pointer.shape, end };
+      setShapeDraft(pointer.shape);
+    } else if (pointer.move) {
+      const move = pointer.move;
+      const dx = Math.min(move.maxDx, Math.max(move.minDx, x - move.start.x));
+      const dy = Math.min(move.maxDy, Math.max(move.minDy, y - move.start.y));
+      const offset = dy * project.width + dx;
+      if (offset === move.offset || move.indices.some((i) => move.fixed[i + offset])) return;
+      move.offset = offset;
+      move.cells = move.fixed.slice();
+      for (const i of move.indices) move.cells[i + offset] = draftCellsRef.current[i];
+      setMovePreview(offset ? withCells(project, move.cells) : null);
+    } else if (pointer.stroke) {
+      drawStroke(point, event.nativeEvent.getCoalescedEvents?.());
     }
   }
 
-  function handlePointerUp(event: React.PointerEvent<HTMLCanvasElement>) {
-    if (pointerRef.current.shaping) {
-      const draft = shapeDraft ?? {
-        kind: shapeKind,
-        fillMode: shapeFillMode,
-        arrowKind,
-        start: { x: pointerRef.current.shapeStartCellX, y: pointerRef.current.shapeStartCellY },
-        end: { x: pointerRef.current.shapeLastCellX, y: pointerRef.current.shapeLastCellY },
-      };
-      const next = draftCellsRef.current.slice();
-      collectShapeIndices(draft.kind, draft.fillMode, draft.arrowKind, draft.start, draft.end, project.width, project.height).forEach((index) => {
-        next[index] = selectedColorId;
-      });
-      draftCellsRef.current = next;
-      onCellsChange(next);
+  function handlePointerEnd(event: React.PointerEvent<HTMLCanvasElement>) {
+    const pointer = pointerRef.current;
+    if (pointer.pointerId !== event.pointerId) return;
+    if (event.type === 'pointerup') {
+      // A fast release may land beyond the last pointermove.
+      if (event.clientX !== pointer.lastX || event.clientY !== pointer.lastY) handlePointerMove(event);
+      if (pointer.guideTap) {
+        const cell = canvasToGridPoint(pointer.lastX, pointer.lastY)?.cell;
+        const colorId = cell && getTopVisibleColor(project, cell.y * project.width + cell.x);
+        if (cell && colorId) onGuidePick?.(colorId, cell.y);
+      } else if (pointer.move?.offset) {
+        commitCells(pointer.move.cells);
+      } else if (pointer.shape) {
+        const { kind, fillMode, arrowKind, start, end } = pointer.shape;
+        const next = draftCellsRef.current.slice();
+        for (const index of collectShapeIndices(kind, fillMode, arrowKind, start, end, project.width, project.height)) {
+          next[index] = selectedColorId;
+        }
+        commitCells(next);
+      }
     }
-    pointerRef.current.drawing = false;
-    pointerRef.current.panning = false;
-    pointerRef.current.erasing = false;
-    pointerRef.current.singleCellErasing = false;
-    pointerRef.current.movingPattern = false;
-    pointerRef.current.draggingReference = false;
-    pointerRef.current.copySelecting = false;
-    pointerRef.current.shaping = false;
-    pointerRef.current.moveOriginCells = [];
-    pointerRef.current.moveSelectionIndices = [];
-    pointerRef.current.copySelectionSet = new Set<number>();
+    if (event.type !== 'pointerup' || event.pointerType === 'touch') setHoverPoint(null);
+    resetPointer();
+  }
+
+  function resetPointer() {
+    const pointer = pointerRef.current;
+    const id = pointer.pointerId;
+    if (id === null) return;
+    pointer.pointerId = null;
+    pointer.committed = false;
+    pointer.stroke = null;
+    pointer.shape = null;
+    pointer.panning = false;
+    pointer.guideTap = false;
+    pointer.rightErase = false;
+    pointer.move = null;
+    pointer.draggingReference = false;
+    pointer.copySelecting = false;
+    pointer.copySelectionSet.clear();
     setShapeDraft(null);
+    setMovePreview(null);
     setActivePointerMode(null);
-    event.currentTarget.releasePointerCapture(pointerRef.current.pointerId);
+    if (canvasRef.current?.hasPointerCapture(id)) canvasRef.current.releasePointerCapture(id);
   }
 
   function handlePointerLeave() {
     setHoverPoint(null);
-    onHover(null);
   }
 
   function handleWheel(event: React.WheelEvent<HTMLCanvasElement>) {
-    event.preventDefault();
     if (tool === 'text') {
       const nextSize = Math.min(72, Math.max(5, textToolSize + (event.deltaY > 0 ? -1 : 1)));
       if (nextSize !== textToolSize) onTextToolSizeChange(nextSize);
@@ -603,47 +625,24 @@ export default function WorkspaceCanvas({
       return;
     }
     const rect = event.currentTarget.getBoundingClientRect();
-    const point = { x: event.clientX - rect.left, y: event.clientY - rect.top };
-    const before = screenToWorld(point.x, point.y);
-    const nextZoom = Math.min(5, Math.max(0.12, zoom * (event.deltaY > 0 ? 0.9 : 1.1)));
-    setZoom(nextZoom);
-    setPan(constrainPan({
-      x: point.x - before.x * nextZoom,
-      y: point.y - before.y * nextZoom,
-    }, nextZoom));
+    const delta = event.deltaY * (event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? 1 : 16);
+    stepZoom(Math.exp(-Math.max(-180, Math.min(180, delta)) * 0.001), event.clientX - rect.left, event.clientY - rect.top);
   }
 
-  function fitToWindow() {
-    const wrapper = wrapperRef.current;
-    if (!wrapper) return;
-    const availableWidth = wrapper.clientWidth - 88;
-    const availableHeight = wrapper.clientHeight - 88;
-    const patternWidth = project.width * cellSize;
-    const patternHeight = project.height * cellSize;
-    const nextZoom = Math.min(2.4, Math.max(0.12, Math.min(availableWidth / patternWidth, availableHeight / patternHeight)));
-    setZoom(nextZoom);
-    setPan({
-      x: (wrapper.clientWidth - patternWidth * nextZoom) / 2,
-      y: (wrapper.clientHeight - patternHeight * nextZoom) / 2,
+  function stepZoom(multiplier: number, x = viewport.width / 2, y = viewport.height / 2) {
+    setManualView((current) => {
+      const origin = current ? constrainPan(current.pan, current.zoom) : pan;
+      const scale = current?.zoom ?? zoom;
+      const nextZoom = Math.min(5, Math.max(Math.min(0.12, fitZoom), scale * multiplier));
+      const nextPan = {
+        x: x - (x - origin.x) * nextZoom / scale,
+        y: y - (y - origin.y) * nextZoom / scale,
+      };
+      return { zoom: nextZoom, pan: constrainPan(nextPan, nextZoom) };
     });
   }
 
-  function stepZoom(multiplier: number) {
-    const wrapper = wrapperRef.current;
-    if (!wrapper) return;
-    const point = { x: wrapper.clientWidth / 2, y: wrapper.clientHeight / 2 };
-    const before = screenToWorld(point.x, point.y);
-    const nextZoom = Math.min(5, Math.max(0.12, zoom * multiplier));
-    setZoom(nextZoom);
-    setPan(constrainPan({
-      x: point.x - before.x * nextZoom,
-      y: point.y - before.y * nextZoom,
-    }, nextZoom));
-  }
-
   function constrainPan(nextPan: { x: number; y: number }, nextZoom: number): { x: number; y: number } {
-    const wrapper = wrapperRef.current;
-    if (!wrapper) return nextPan;
     const boardWidth = project.width * cellSize * nextZoom;
     const boardHeight = project.height * cellSize * nextZoom;
     const clampAxis = (value: number, viewportSize: number, contentSize: number) => {
@@ -654,25 +653,9 @@ export default function WorkspaceCanvas({
       return Math.min(max, Math.max(min, value));
     };
     return {
-      x: clampAxis(nextPan.x, wrapper.clientWidth, boardWidth),
-      y: clampAxis(nextPan.y, wrapper.clientHeight, boardHeight),
+      x: clampAxis(nextPan.x, viewport.width, boardWidth),
+      y: clampAxis(nextPan.y, viewport.height, boardHeight),
     };
-  }
-
-  function almostSamePoint(a: { x: number; y: number }, b: { x: number; y: number }) {
-    return Math.abs(a.x - b.x) < 0.5 && Math.abs(a.y - b.y) < 0.5;
-  }
-
-  function applyTool(x: number, y: number, gridX = x + 0.5, gridY = y + 0.5) {
-    const next = draftCellsRef.current.slice();
-    const value = pointerRef.current.erasing || tool === 'eraser' ? null : selectedColorId;
-    if (value === null && !pointerRef.current.singleCellErasing) {
-      applyBrush(next, gridX, gridY, eraserSize, null, project.width, project.height);
-    } else {
-      next[y * project.width + x] = value;
-    }
-    draftCellsRef.current = next;
-    onCellsChange(next);
   }
 
   function applyCopySelection(points: Array<{ x: number; y: number }>) {
@@ -698,50 +681,34 @@ export default function WorkspaceCanvas({
     onCopySelectionChange(indices, pattern);
   }
 
-  function drawLine(
-    fromX: number,
-    fromY: number,
-    toX: number,
-    toY: number,
-    fromGridX = fromX + 0.5,
-    fromGridY = fromY + 0.5,
-    toGridX = toX + 0.5,
-    toGridY = toY + 0.5,
-  ) {
-    const dx = Math.abs(toX - fromX);
-    const dy = Math.abs(toY - fromY);
-    const gridDx = Math.abs(toGridX - fromGridX);
-    const gridDy = Math.abs(toGridY - fromGridY);
-    const steps = Math.max(dx, dy, Math.ceil(Math.max(gridDx, gridDy) * 2), 1);
-    let next = draftCellsRef.current.slice();
-    const value = pointerRef.current.erasing || tool === 'eraser' ? null : selectedColorId;
-    for (let step = 0; step <= steps; step += 1) {
-      const x = Math.round(fromX + ((toX - fromX) * step) / steps);
-      const y = Math.round(fromY + ((toY - fromY) * step) / steps);
-      if (value === null && !pointerRef.current.singleCellErasing) {
-        const gridX = fromGridX + ((toGridX - fromGridX) * step) / steps;
-        const gridY = fromGridY + ((toGridY - fromGridY) * step) / steps;
-        applyBrush(next, gridX, gridY, eraserSize, null, project.width, project.height);
-      } else {
-        next[y * project.width + x] = value;
+  function drawStroke(point: PointerGridPoint, samples: PointerEvent[] = []) {
+    const pointer = pointerRef.current;
+    const size = tool === 'eraser' ? eraserSize : 0;
+    const value = pointer.rightErase || tool === 'eraser' ? null : selectedColorId;
+    let next: Array<string | null> | undefined;
+
+    function segment(to: PointerGridPoint) {
+      const from = pointer.stroke;
+      pointer.stroke = to;
+      if (from && size <= 0.5 && from.cell && from.cell.x === to.cell?.x && from.cell.y === to.cell.y) return;
+      const dx = to.gridX - (from?.gridX ?? to.gridX);
+      const dy = to.gridY - (from?.gridY ?? to.gridY);
+      const steps = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) * 3));
+      next ??= draftCellsRef.current.slice();
+      for (let i = 1; i <= steps; i++) {
+        const x = to.gridX - dx * (1 - i / steps);
+        const y = to.gridY - dy * (1 - i / steps);
+        applyBrush(next, x, y, size, value, project.width, project.height);
       }
     }
-    draftCellsRef.current = next;
-    onCellsChange(next);
-  }
 
-  function drawBrushLine(fromGridX: number, fromGridY: number, toGridX: number, toGridY: number) {
-    const dx = Math.abs(toGridX - fromGridX);
-    const dy = Math.abs(toGridY - fromGridY);
-    const steps = Math.max(Math.ceil(Math.max(dx, dy) * 3), 1);
-    const next = draftCellsRef.current.slice();
-    for (let step = 0; step <= steps; step += 1) {
-      const gridX = fromGridX + ((toGridX - fromGridX) * step) / steps;
-      const gridY = fromGridY + ((toGridY - fromGridY) * step) / steps;
-      applyBrush(next, gridX, gridY, eraserSize, null, project.width, project.height);
+    // Preserve bends between frames and track positions outside the board.
+    for (const sample of samples) {
+      const intermediate = canvasToGridPoint(sample.clientX, sample.clientY, true);
+      if (intermediate) segment(intermediate);
     }
-    draftCellsRef.current = next;
-    onCellsChange(next);
+    segment(point);
+    if (next) commitCells(next);
   }
 
   function canvasToGridPoint(clientX: number, clientY: number, allowOutside = false): PointerGridPoint | null {
@@ -767,7 +734,9 @@ export default function WorkspaceCanvas({
     };
   }
 
-  const canvasTool = activePointerMode === 'rightErase' ? 'eraser' : activePointerMode === 'pan' || activePointerMode === 'reference' || isSpaceDown ? 'pan' : activePointerMode === 'move' ? 'move' : activePointerMode === 'shape' ? 'shape' : tool;
+  const canvasTool = activePointerMode === 'rightErase' ? 'eraser'
+    : activePointerMode === 'pan' || activePointerMode === 'reference' || isSpaceDown ? 'pan'
+    : sampling ? 'eyedropper' : tool;
   const canvasClassName = [
     'canvas',
     activePointerMode === 'pan' ? 'is-panning' : '',
@@ -780,28 +749,40 @@ export default function WorkspaceCanvas({
     <div className="workspace" ref={wrapperRef}>
       <canvas
         ref={canvasRef}
+        width={Math.floor(viewport.width * viewport.dpr)}
+        height={Math.floor(viewport.height * viewport.dpr)}
         className={canvasClassName}
         data-tool={canvasTool}
         onContextMenu={(event) => event.preventDefault()}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
+        onPointerUp={handlePointerEnd}
+        onPointerCancel={handlePointerEnd}
+        onLostPointerCapture={handlePointerEnd}
         onPointerLeave={handlePointerLeave}
         onWheel={handleWheel}
       />
+      {hoverCell && canvasTool === 'pencil' && canEdit && !activePointerMode && !referenceImageAdjusting && (
+        <span className="cell-cursor" aria-hidden="true" style={{
+          width: pitch,
+          height: pitch,
+          transform: `translate(${pan.x + hoverCell.x * pitch}px, ${pan.y + hoverCell.y * pitch}px)`,
+        }} />
+      )}
       <div className="board-chip">
-        {project.width} * {project.height}
+        {hoverCell
+          ? `R${hoverCell.y + 1} C${hoverCell.x + 1} · ${getColor(getTopVisibleColor(canvasProject, hoverCell.y * project.width + hoverCell.x))?.primaryCode ?? emptyLabel}`
+          : `${project.width} × ${project.height}`}
       </div>
-      {!canEdit && <div className="canvas-lock-hint">{lockedHint}</div>}
+      {!canEdit && lockedHint && <div className="canvas-lock-hint">{lockedHint}</div>}
       {referenceImageAdjusting && referenceImageVisible && (
         <div className="reference-adjust-hint">{referenceAdjustHint}</div>
       )}
       <div className="zoom-controls" aria-label="Canvas zoom controls">
-        <button onClick={() => stepZoom(0.9)}>-</button>
+        <button aria-label={zoomOutLabel} onClick={() => stepZoom(0.9)}>−</button>
         <span>{Math.round(zoom * 100)}%</span>
-        <button onClick={() => stepZoom(1.1)}>+</button>
-        <button onClick={fitToWindow}>{fitLabel}</button>
+        <button aria-label={zoomInLabel} onClick={() => stepZoom(1.1)}>+</button>
+        <button onClick={() => setManualView(null)}>{fitLabel}</button>
       </div>
     </div>
   );
@@ -810,6 +791,7 @@ export default function WorkspaceCanvas({
 function drawPattern(
   context: CanvasRenderingContext2D,
   project: BeadProject,
+  dark: boolean,
   cellSize: number,
   zoom: number,
   pan: { x: number; y: number },
@@ -832,37 +814,71 @@ function drawPattern(
   textToolDirection: TextDirection,
   textToolSize: number,
   textToolSpacing: number,
-  formatColorCode?: (colorId: string) => string,
+  guideRow?: number,
+  previousRow?: number,
 ): void {
-  const canvasWidth = context.canvas.width / (window.devicePixelRatio || 1);
-  const canvasHeight = context.canvas.height / (window.devicePixelRatio || 1);
-  context.clearRect(0, 0, canvasWidth, canvasHeight);
-  context.fillStyle = '#f3f0e8';
-  context.fillRect(0, 0, canvasWidth, canvasHeight);
+  const dpr = window.devicePixelRatio || 1;
+  const canvasWidth = context.canvas.width / dpr;
+  const canvasHeight = context.canvas.height / dpr;
+  const pitch = cellSize * zoom;
   context.save();
+  let topEdge = 0, bottomEdge = canvasHeight;
+  // Between row steps all other beads stay dim. Include the marker rim and
+  // clip on device pixels to avoid seams at fractional zoom.
+  if (guideRow !== undefined && previousRow !== undefined) {
+    topEdge = Math.max(0, Math.floor((pan.y + Math.min(guideRow, previousRow) * pitch - 7) * dpr) / dpr);
+    bottomEdge = Math.min(canvasHeight, Math.ceil((pan.y + (Math.max(guideRow, previousRow) + 1) * pitch + 7) * dpr) / dpr);
+    context.beginPath();
+    context.rect(0, topEdge, canvasWidth, bottomEdge - topEdge);
+    context.clip();
+  }
+  context.clearRect(0, 0, canvasWidth, canvasHeight);
   context.translate(pan.x, pan.y);
   context.scale(zoom, zoom);
-  context.fillStyle = '#fffdf7';
-  context.fillRect(0, 0, project.width * cellSize, project.height * cellSize);
+  const board = dark ? '#32383a' : '#fffefa';
+  const width = project.width * cellSize;
+  const height = project.height * cellSize;
+  context.fillStyle = board;
+  context.fillRect(0, 0, width, height);
+  context.strokeStyle = dark ? '#626d70' : '#c1bdb1';
+  context.lineWidth = 1 / zoom;
+  context.strokeRect(0, 0, width, height);
+  if (guideRow !== undefined) {
+    context.fillStyle = dark ? '#86dabb26' : '#116e5c1f';
+    context.fillRect(0, guideRow * cellSize, width, cellSize);
+  }
   const visibleLayers = (project.layers ?? []).filter((layer) => layer.visible);
   const highlightedCells = highlightedCellIndices.length > 0 ? new Set(highlightedCellIndices) : null;
   if (referenceImage.visible && referenceImage.placement === 'below') {
     drawReferenceImage(context, project, cellSize, referenceImage);
   }
 
-  for (let y = 0; y < project.height; y += 1) {
-    for (let x = 0; x < project.width; x += 1) {
+  const startX = Math.max(0, Math.floor(-pan.x / pitch));
+  const startY = Math.max(0, Math.floor((topEdge - pan.y) / pitch));
+  const endX = Math.min(project.width, Math.ceil((canvasWidth - pan.x) / pitch));
+  const endY = Math.min(project.height, Math.ceil((bottomEdge - pan.y) / pitch));
+  const stack: string[] = [];
+  const smallTargets: number[] = [];
+  for (let y = startY; y < endY; y += 1) {
+    for (let x = startX; x < endX; x += 1) {
       const index = y * project.width + x;
-      const stack = visibleLayers
-        .map((layer) => ({ layer, colorId: layer.cells?.[index] }))
-        .filter((item): item is { layer: BeadLayer; colorId: string } => Boolean(item.colorId));
-      const topColorId = stack.length > 0 ? stack[stack.length - 1].colorId : null;
+      stack.length = 0;
+      let opacity = 1;
+      for (const layer of visibleLayers) {
+        const id = layer.cells[index];
+        if (!id) continue;
+        stack.push(id);
+        opacity = layer.opacity;
+      }
+      const topColorId = stack[stack.length - 1] ?? null;
       const topColor = getColor(topColorId);
       const left = x * cellSize;
       const top = y * cellSize;
 
-      if (project.settings.beadDisplayMode === 'bead') {
-        drawBeadStack(context, stack, left, top, cellSize);
+      const dim = (guideRow !== undefined && y !== guideRow) || (highlightedColorId && topColorId !== highlightedColorId);
+      const codes = project.settings.showColorCodes && !dim;
+      if (topColor && project.settings.beadDisplayMode === 'bead') {
+        drawBead(context, topColor, opacity, left, top, cellSize, dark, !codes && pitch >= 16);
       } else if (topColor) {
         context.fillStyle = topColor.hex;
         context.fillRect(left, top, cellSize, cellSize);
@@ -872,21 +888,26 @@ function drawPattern(
         drawStackOverlay(context, stack, left, top, cellSize);
       }
 
-      if (highlightedColorId && topColorId !== highlightedColorId) {
-        context.fillStyle = 'rgba(255, 255, 255, 0.72)';
+      if (dim && topColor) {
+        context.fillStyle = dark ? 'rgba(50,56,58,0.88)' : 'rgba(255,254,250,0.88)';
         context.fillRect(left, top, cellSize, cellSize);
+      } else if (highlightedColorId && topColor) {
+        context.strokeStyle = dark ? '#a1f1d4' : '#126558';
+        context.lineWidth = Math.min(cellSize * 0.35, 1.15 / zoom);
+        context.strokeRect(left + 1.5, top + 1.5, cellSize - 3, cellSize - 3);
+        if (pitch < 7 && smallTargets.length <= 8) smallTargets.push(index);
       }
 
       if (highlightedCells?.has(index) && topColorId) {
         drawCellAlert(context, left, top, cellSize);
       }
 
-      if (project.settings.showColorCodes && topColor && cellSize >= 16) {
+      if (codes && topColor) {
         context.fillStyle = readableTextColor(topColor.rgb);
-        context.font = `${Math.max(7, cellSize * 0.3)}px Arial`;
+        context.font = topColor.primaryCode.length > 2 ? 'bold 6px Arial' : 'bold 8px Arial';
         context.textAlign = 'center';
         context.textBaseline = 'middle';
-        context.fillText(formatColorCode?.(topColor.id) ?? topColor.primaryCode, left + cellSize / 2, top + cellSize / 2);
+        context.fillText(topColor.primaryCode, left + cellSize / 2, top + cellSize / 2);
       }
     }
   }
@@ -908,9 +929,43 @@ function drawPattern(
     const index = hoverPoint.cell.y * project.width + hoverPoint.cell.x;
     drawShapePreview(context, [index], project.width, cellSize, selectedColorId);
   }
-  if (project.settings.showGrid) drawGrid(context, project, cellSize);
-  if (project.settings.showPegboardBoundaries) drawPegboardBoundaries(context, project, cellSize);
-  if (project.settings.showCoordinates && cellSize * zoom > 10) drawCoordinates(context, project, cellSize);
+  if (project.settings.showGrid) drawGrid(context, project, cellSize, zoom, dark);
+  if (project.settings.showPegboardBoundaries) drawPegboardBoundaries(context, project, cellSize, zoom, dark);
+  if (guideRow !== undefined) {
+    context.fillStyle = dark ? '#86dabb' : '#116e5c';
+    const line = Math.min(cellSize / 4, 1 / zoom);
+    for (const edge of [guideRow, guideRow + 1]) context.fillRect(0, edge * cellSize - line / 2, width, line);
+  }
+  if (smallTargets.length && smallTargets.length <= 8) {
+    // Merge overlapping markers so their outlines never cross a neighbouring bead.
+    const boxes: Array<{ left: number; top: number; right: number; bottom: number }> = [];
+    const radius = 5 / zoom;
+    for (const i of smallTargets) {
+      const x = (i % project.width + 0.5) * cellSize;
+      const y = (Math.floor(i / project.width) + 0.5) * cellSize;
+      const box = { left: x - radius, top: y - radius, right: x + radius, bottom: y + radius };
+      for (let j = boxes.length - 1; j >= 0; j--) {
+        const other = boxes[j];
+        if (other.right < box.left || other.left > box.right || other.bottom < box.top || other.top > box.bottom) continue;
+        box.left = Math.min(box.left, other.left);
+        box.top = Math.min(box.top, other.top);
+        box.right = Math.max(box.right, other.right);
+        box.bottom = Math.max(box.bottom, other.bottom);
+        boxes.splice(j, 1);
+        j = boxes.length;
+      }
+      boxes.push(box);
+    }
+    context.strokeStyle = dark ? '#a1f1d4' : '#126558';
+    context.lineWidth = 1.25 / zoom;
+    for (const { left, top, right, bottom } of boxes) {
+      context.beginPath();
+      if (typeof context.roundRect === 'function') context.roundRect(left, top, right - left, bottom - top, radius);
+      else context.rect(left, top, right - left, bottom - top);
+      context.stroke();
+    }
+  }
+  if (project.settings.showCoordinates && pitch >= 2) drawCoordinates(context, project, cellSize, zoom, dark);
   if (tool === 'eraser' && hoverPoint && canEdit && eraserSize > 0) {
     drawBrushCursor(context, hoverPoint.gridX, hoverPoint.gridY, eraserSize, cellSize);
   }
@@ -2024,83 +2079,23 @@ function pasteClipboardPattern(
   return next;
 }
 
-function shiftCells(
-  cells: Array<string | null>,
-  width: number,
-  height: number,
-  dx: number,
-  dy: number,
-  selectionIndices: number[] = [],
-): Array<string | null> {
-  if (dx === 0 && dy === 0) return cells.slice();
-  const moveIndices = selectionIndices.length > 0 ? selectionIndices : cells.flatMap((colorId, index) => (colorId ? [index] : []));
-  const next = selectionIndices.length > 0 ? cells.slice() : Array<string | null>(width * height).fill(null);
-  if (selectionIndices.length > 0) {
-    moveIndices.forEach((index) => {
-      next[index] = null;
-    });
+// Compute the allowed travel and stationary beads only once per drag.
+function startMove(cells: BeadProject['cells'], width: number, height: number, start: { x: number; y: number }, mode: MoveMode) {
+  const indices = mode === 'partial'
+    ? collectConnectedOccupiedIndices(cells, width, height, start.x, start.y)
+    : cells.flatMap((id, i) => id ? [i] : []);
+  const fixed = cells.slice();
+  let minDx = -width, maxDx = width, minDy = -height, maxDy = height;
+  for (const i of indices) {
+    fixed[i] = null;
+    const x = i % width;
+    const y = Math.floor(i / width);
+    minDx = Math.max(minDx, -x);
+    maxDx = Math.min(maxDx, width - 1 - x);
+    minDy = Math.max(minDy, -y);
+    maxDy = Math.min(maxDy, height - 1 - y);
   }
-  moveIndices.forEach((index) => {
-    const colorId = cells[index];
-    if (!colorId) return;
-    const x = index % width;
-    const y = Math.floor(index / width);
-    const nextX = x + dx;
-    const nextY = y + dy;
-    if (nextX < 0 || nextY < 0 || nextX >= width || nextY >= height) return;
-    next[nextY * width + nextX] = colorId;
-  });
-  return next;
-}
-
-function clampShiftDelta(
-  cells: Array<string | null>,
-  width: number,
-  height: number,
-  dx: number,
-  dy: number,
-  selectionIndices: number[] = [],
-): { dx: number; dy: number } {
-  let minX = width;
-  let maxX = -1;
-  let minY = height;
-  let maxY = -1;
-  const moveIndices = selectionIndices.length > 0 ? selectionIndices : cells.flatMap((colorId, index) => (colorId ? [index] : []));
-  moveIndices.forEach((index) => {
-    const colorId = cells[index];
-    if (!colorId) return;
-    const x = index % width;
-    const y = Math.floor(index / width);
-    minX = Math.min(minX, x);
-    maxX = Math.max(maxX, x);
-    minY = Math.min(minY, y);
-    maxY = Math.max(maxY, y);
-  });
-  if (maxX < 0 || maxY < 0) return { dx: 0, dy: 0 };
-  return {
-    dx: Math.min(width - 1 - maxX, Math.max(-minX, dx)),
-    dy: Math.min(height - 1 - maxY, Math.max(-minY, dy)),
-  };
-}
-
-function canShiftSelection(
-  cells: Array<string | null>,
-  width: number,
-  height: number,
-  dx: number,
-  dy: number,
-  selectionIndices: number[],
-): boolean {
-  const selected = new Set(selectionIndices);
-  return selectionIndices.every((index) => {
-    const x = index % width;
-    const y = Math.floor(index / width);
-    const nextX = x + dx;
-    const nextY = y + dy;
-    if (nextX < 0 || nextY < 0 || nextX >= width || nextY >= height) return false;
-    const nextIndex = nextY * width + nextX;
-    return selected.has(nextIndex) || !cells[nextIndex];
-  });
+  return { start, indices, fixed, minDx, maxDx, minDy, maxDy, offset: 0, cells };
 }
 
 function mirrorCells(
@@ -2217,43 +2212,44 @@ function drawReferenceImage(
   context.restore();
 }
 
-function drawGrid(context: CanvasRenderingContext2D, project: BeadProject, cellSize: number): void {
-  context.strokeStyle = '#d6d3cc';
-  context.lineWidth = 1;
-  for (let x = 0; x <= project.width; x += 1) {
-    context.beginPath();
+function drawGrid(context: CanvasRenderingContext2D, project: BeadProject, cellSize: number, zoom: number, dark: boolean) {
+  context.strokeStyle = dark ? '#ffffff21' : '#56463126';
+  context.lineWidth = Math.min(1.25, 0.9 / zoom);
+  context.beginPath();
+  for (let x = 1; x < project.width; x++) {
     context.moveTo(x * cellSize, 0);
     context.lineTo(x * cellSize, project.height * cellSize);
-    context.stroke();
   }
-  for (let y = 0; y <= project.height; y += 1) {
-    context.beginPath();
+  for (let y = 1; y < project.height; y++) {
     context.moveTo(0, y * cellSize);
     context.lineTo(project.width * cellSize, y * cellSize);
-    context.stroke();
+  }
+  context.stroke();
+}
+
+// Keep the rulers legible at any zoom without covering edge beads.
+function drawCoordinates(context: CanvasRenderingContext2D, project: BeadProject, cellSize: number, zoom: number, dark: boolean) {
+  const step = 5 * Math.ceil(28 / (5 * cellSize * zoom));
+  context.fillStyle = dark ? '#b1bdba' : '#696c64';
+  context.font = `${12 / zoom}px system-ui`;
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  for (let x = 0; x < project.width; x += step) {
+    context.fillText(String(x + 1), (x + 0.5) * cellSize, -15 / zoom);
+  }
+  context.textAlign = 'right';
+  for (let y = 0; y < project.height; y += step) {
+    context.fillText(String(y + 1), -9 / zoom, (y + 0.5) * cellSize);
   }
 }
 
-function drawCoordinates(context: CanvasRenderingContext2D, project: BeadProject, cellSize: number): void {
-  context.fillStyle = 'rgba(17,24,39,0.45)';
-  context.font = '8px Arial';
-  context.textAlign = 'left';
-  context.textBaseline = 'top';
-  for (let x = 0; x < project.width; x += 5) {
-    context.fillText(String(x + 1), x * cellSize + 2, 2);
-  }
-  for (let y = 0; y < project.height; y += 5) {
-    context.fillText(String(y + 1), 2, y * cellSize + 2);
-  }
-}
-
-function drawPegboardBoundaries(context: CanvasRenderingContext2D, project: BeadProject, cellSize: number): void {
+function drawPegboardBoundaries(context: CanvasRenderingContext2D, project: BeadProject, cellSize: number, zoom: number, dark: boolean) {
   const verticalGuides = guideLineCenters(project.width, project.boardSettings.boardWidth, cellSize);
   const horizontalGuides = guideLineCenters(project.height, project.boardSettings.boardHeight, cellSize);
 
   context.save();
-  context.strokeStyle = 'rgba(54, 102, 108, 0.32)';
-  context.lineWidth = 1.25;
+  context.strokeStyle = dark ? '#9bdfcf4f' : '#2974664f';
+  context.lineWidth = Math.min(1.7, 1 / zoom);
   verticalGuides.forEach((x, index) => {
     context.setLineDash(index % 2 === 0 ? [] : [4, 6]);
     context.beginPath();
@@ -2287,25 +2283,29 @@ function guideLineCenters(totalCells: number, boardCells: number, cellSize: numb
   return [...centers].sort((a, b) => a - b);
 }
 
-function drawBeadStack(
+function drawBead(
   context: CanvasRenderingContext2D,
-  stack: Array<{ layer: BeadLayer; colorId: string }>,
+  color: PaletteColor,
+  opacity: number,
   left: number,
   top: number,
   cellSize: number,
+  dark: boolean,
+  showHole: boolean,
 ): void {
-  if (stack.length === 0) return;
-
-  const topItem = stack[stack.length - 1];
-  const color = getColor(topItem.colorId);
-  if (!color) return;
-  context.globalAlpha = Number.isFinite(topItem.layer.opacity) ? topItem.layer.opacity : 1;
+  context.globalAlpha = Number.isFinite(opacity) ? opacity : 1;
   context.beginPath();
   context.fillStyle = color.hex;
-  context.arc(left + cellSize / 2, top + cellSize / 2, cellSize * 0.42, 0, Math.PI * 2);
-  context.fill();
-  if (isLightColor(color.rgb)) {
-    context.strokeStyle = 'rgba(17, 24, 39, 0.22)';
+  const cx = left + cellSize / 2;
+  const cy = top + cellSize / 2;
+  context.arc(cx, cy, cellSize * 0.44, 0, Math.PI * 2);
+  if (showHole) {
+    context.moveTo(cx + cellSize * 0.13, cy);
+    context.arc(cx, cy, cellSize * 0.13, 0, Math.PI * 2);
+  }
+  context.fill('evenodd');
+  if (dark ? Math.max(...color.rgb) < 95 : isLightColor(color.rgb)) {
+    context.strokeStyle = dark ? '#ffffff59' : '#11182738';
     context.lineWidth = Math.max(1, cellSize * 0.055);
     context.stroke();
   }
@@ -2319,7 +2319,7 @@ function isLightColor(rgb: [number, number, number]): boolean {
 
 function drawStackOverlay(
   context: CanvasRenderingContext2D,
-  stack: Array<{ layer: BeadLayer; colorId: string }>,
+  stack: string[],
   left: number,
   top: number,
   cellSize: number,
@@ -2353,7 +2353,7 @@ function drawStackOverlay(
   }
   context.fillStyle = 'rgba(17, 24, 39, 0.42)';
   context.fillRect(stripLeft - 0.5, stripTop - 0.5, stripWidth + 1, stripHeight + 1);
-  stripColors.forEach(({ colorId }, index) => {
+  stripColors.forEach((colorId, index) => {
     const color = getColor(colorId);
     if (!color) return;
     context.fillStyle = color.hex;

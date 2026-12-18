@@ -15,7 +15,7 @@ const html = `<!doctype html>
     <script type="importmap">
       {
         "imports": {
-          "three": "./vendor/three.module.js"
+          "three": "./vendor/three.module.min.js"
         }
       }
     </script>

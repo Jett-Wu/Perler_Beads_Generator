@@ -339,6 +339,7 @@ function makePalette(colors: Array<{ code: string; hex: string }>): PaletteColor
 export const basicPalette: PaletteColor[] = makePalette(rawColors);
 export const completePalette: PaletteColor[] = makePalette(rawCompleteColors);
 export const palette: PaletteColor[] = basicPalette;
+const colorsById = new Map(completePalette.map((color) => [color.id, color]));
 
 export function hexToRgb(hex: string): [number, number, number] {
   const normalized = hex.replace('#', '');
@@ -347,8 +348,7 @@ export function hexToRgb(hex: string): [number, number, number] {
 }
 
 export function getColor(id: string | null): PaletteColor | undefined {
-  if (!id) return undefined;
-  return completePalette.find((color) => color.id === id);
+  return id ? colorsById.get(id) : undefined;
 }
 
 export function nearestPaletteColor(

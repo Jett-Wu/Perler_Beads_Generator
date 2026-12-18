@@ -1,291 +1,115 @@
-# Perler Beads Generator
+<h1 align="center">
+  <img src="docs/perler-beads-banner.svg" width="1200" alt="Perler Beads Generator · 拼豆图纸生成器">
+</h1>
 
-Live demo: https://jett-wu.github.io/Perler_Beads_Generator/
+<p align="center">
+  <strong>把照片和插画变成拼豆图纸，选好色号，照着一行行拼。</strong><br>
+  <a href="https://jett-wu.github.io/Perler_Beads_Generator/"><strong>在线制作</strong></a> ·
+  <a href="#试拼横幅里的橘猫">试拼橘猫</a> ·
+  <a href="#本地运行">本地运行</a> ·
+  <a href="#english">English</a>
+</p>
 
-一个强大的拼豆图纸编辑器，可以把图片转换成可打印的拼豆图纸，也可以像绘图软件一样手动编辑、分层创作、统计用量并导出高清图纸。
+拖入一张图片，选择「卡通」或「写实」，再调整宽度和色数。也可以从[空白画布](docs/blank-workspace.png)开始手绘。图片转换、编辑和导出都在浏览器本地完成，无需注册，图片不会上传。
 
-![Perler Beads Generator workspace](docs/realistic-workspace.png)
+<p align="center">
+  <a href="docs/cartoon-workspace.png"><picture>
+    <source media="(max-width: 600px)" srcset="docs/cartoon-mobile.png">
+    <img src="docs/cartoon-workspace.png" width="1100" alt="浅色工作台，卡通图转换成 52 × 70 格图纸，左侧是 3D 预览，右侧是 MARD 调色盘">
+  </picture></a><br>
+  <sub><a href="docs/cartoon-source.png">卡通原图</a> · <a href="docs/cartoon-pattern.png">卡通图纸</a> · <a href="docs/realistic-workspace.png">写实效果</a> · <a href="docs/realistic-pattern.png">写实图纸</a></sub>
+</p>
 
-## 功能亮点
+## 试拼横幅里的橘猫
 
-- **图片生成图纸**：按拼豆格区域采样图片，支持卡通 / 写实风格、色数上限、容差和背景处理。
-- **MARD 色卡匹配**：内置 MARD 基础版 221 色与完整版 291 色，支持色号分组、最近使用和快速选色。
-- **专业编辑工具**：画笔、橡皮、填充、消除、换色、吸管、移动、复制、粘贴、镜像、形状和文字工具。
-- **文字 / 数字 / 符号插入**：支持横排、竖排、字号和间距调整，适合制作姓名、编号和装饰文字。
-- **多图层工作流**：支持新建、隐藏、锁定、重命名、复制、拖拽排序、只看当前图层和按图层统计用量。
-- **参考图临摹**：可上传参考图，调整透明度、位置和缩放，用于手动临摹或核对图案。
-- **当前图层调整**：支持亮度、对比度、饱和度、色温、色相、反色、灰阶、黑白、颜色整理和色数上限。
-- **实时 3D 预览**：模拟拼豆完成后的效果，支持放大查看，并跟随圆形 / 方形豆显示模式。
-- **用量统计**：按颜色统计颗数，可设置每包数量，并估算每种颜色所需包数。
-- **高清导出**：支持导出 PNG / PDF 图纸、Excel 用量清单和 JSON 编辑记录。
-- **浏览器本地处理**：图片转换和编辑在浏览器中完成，不需要上传图片到服务器。
+**29 × 16 格 · 8 色 · 239 颗**　[橘猫工程 JSON](docs/tabby.json) · [带色号的图纸 PNG](docs/tabby-pattern.png) · [查看成品预览](docs/tabby-workspace.png)
 
-## 效果展示
+1. 在橘猫工程的文件页下载 `tabby.json`，回到[工作台](https://jett-wu.github.io/Perler_Beads_Generator/)，点「打开工程」。
+2. 点「逐色拼豆」，在图上点猫眼，选中 **C18**。「单色」显示这一色的全部位置，「逐行」会跳过空行。
+3. 第 11 行只需放 **8 颗**，分别在第 **4–5、8–9、19–20、23–24** 列。拼完这个色号的所有行，再点「完成此色」切到下一色。
 
-### 写实风格
+<p align="center">
+  <img src="docs/guide-color.png" width="32%" alt="手机浅色模式，单色高亮橘猫的 C18 轮廓，共 71 颗">
+  &nbsp;
+  <img src="docs/guide-row.png" width="32%" alt="手机深色模式，逐行显示第 11 行的四段列号和 8 颗拼豆">
+</p>
 
-| 原图 | 工作台 | 导出图纸 |
-| --- | --- | --- |
-| <img src="docs/realistic-source.jpg" alt="写实风格原图" width="150"> | <img src="docs/realistic-workspace.png" alt="写实风格工作台" width="390"> | <img src="docs/realistic-pattern.png" alt="写实风格导出图纸" width="390"> |
+临时收工时，浏览器会保留最近一份拼豆进度。在同一浏览器里重新进入「逐色拼豆」即可续拼。进度独立于工程文件，换设备前请先保存工程，已拼标记不会随 JSON 转移。
 
-### 卡通风格
+## 从配色到备料
 
-| 原图 | 工作台 | 导出图纸 |
-| --- | --- | --- |
-| <img src="docs/cartoon-source.png" alt="卡通风格原图" width="150"> | <img src="docs/cartoon-workspace.png" alt="卡通风格工作台" width="390"> | <img src="docs/cartoon-pattern.png" alt="卡通风格导出图纸" width="390"> |
+- **找色**　内置 MARD 基础 221 色和完整 291 色。按 `/` 查色号，按住 `Alt` 点画布取色。点击「画布用色」可展开每种颜色的颗数。实物颜色会受批次、光线和屏幕影响。
+- **修图**　用参考图临摹，或用画笔、填充、换色、镜像、文字等 13 种工具分层绘制。「调整」可合并相近色。旋转 3D 预览检查成品，界面支持浅色、深色和跟随系统。
+- **备料**　「用量」按勾选图层分别计数，重叠位置也会累加。可按每包颗数估算包数、检查没有相邻拼豆的位置，或导出 Excel。「逐色拼豆」只看当前可见的合成图案。
+- **打印与保存**　PNG / PDF 可选图案或整张画布，按非空图层分别导出，隐藏层也包含在内。草稿自动保存在本机，按 `Ctrl / ⌘ + S` 下载可编辑的 JSON 备份。
 
-### 空白工作区
-
-![Blank workspace](docs/blank-workspace.png)
+| 常用操作 | 快捷键 |
+| --- | --- |
+| 画笔、橡皮、填充、吸管 | `B`、`E`、`G`、`I` |
+| 调整橡皮直径或文字高度 | `[` 和 `]` |
+| 临时拖动画布 | 按住空格拖动 |
+| 逐色拼豆 | `←` `→` 换色，`↑` `↓` 换行，`Esc` 返回编辑 |
+| 撤销编辑或上一次完成标记 | `Ctrl / ⌘ + Z` |
 
 ## 本地运行
 
-```bash
-npm install
-npm run dev
-```
-
-默认预览地址：
-
-```text
-http://127.0.0.1:5174/
-```
-
-## 构建
+使用 Node.js 22 和 npm。运行以下命令会先构建，再启动静态服务器。
 
 ```bash
-npm run build
+npm ci
+npm run dev -- 4173
 ```
 
-构建产物会输出到：
+打开 [http://127.0.0.1:4173/](http://127.0.0.1:4173/)。修改源码后运行 `npm run build` 并刷新页面。`npm run preview -- 4173` 可直接预览已有的 `generated/dist/`。
 
-```text
-generated/dist/
-```
-
-## GitHub Pages 部署
-
-项目已包含 GitHub Pages 自动部署工作流：
-
-```text
-.github/workflows/deploy.yml
-```
-
-部署方式：
-
-1. 推送代码到 `main` 分支。
-2. 打开 GitHub 仓库的 `Settings -> Pages`。
-3. 将 `Build and deployment` 设置为 `GitHub Actions`。
-4. 之后每次推送到 `main` 都会自动构建并部署到 GitHub Pages。
-
-## 文件结构
-
-```text
-.github/workflows/
-  deploy.yml              # GitHub Pages 自动构建和部署
-
-docs/
-  realistic-workspace.png # README 首图，写实风格工作台
-  realistic-pattern.png   # 写实风格导出图纸
-  realistic-source.jpg    # 写实风格原图
-  cartoon-workspace.png   # 卡通风格工作台
-  cartoon-pattern.png     # 卡通风格导出图纸
-  cartoon-source.png      # 卡通风格原图
-  blank-workspace.png     # 空白工作区预览
-
-scripts/
-  clean-dist.cjs          # 清理 generated/dist
-  post-build.cjs          # 拷贝样式和 vendor 文件，修正构建产物引用
-  write-html.cjs          # 写入 GitHub Pages 使用的静态 HTML
-  dev-server.cjs          # 本地静态预览服务
-
-src/
-  App.tsx                 # 应用状态、布局、顶部栏、左右面板和主要交互
-  WorkspaceCanvas.tsx     # 2D 画布、绘制工具、参考图、复制、移动和文字逻辑
-  ThreePreview.tsx        # 3D 拼豆预览
-  imageToBeads.ts         # 图片转拼豆图纸算法
-  palette.ts              # MARD 色卡、色号分组和颜色匹配
-  project.ts              # 项目数据、图层、自动保存和兼容导入
-  exporters.ts            # PNG / PDF 图纸、Excel 用量和 JSON 编辑记录导出
-  usage.ts                # 用量统计和无相邻拼豆检测
-  types.ts                # 共享类型定义
-  styles.css              # 全局样式
-  main.tsx                # React 入口
-
-generated/
-  .gitkeep                # 保留目录；构建产物和本地缓存会被忽略
-
-index.html                # 开发入口 HTML
-package.json              # 项目脚本和依赖
-tsconfig.json             # TypeScript 配置
-tsconfig.build.json       # 构建输出配置
-```
-
-## 技术栈
-
-- React
-- TypeScript
-- Three.js
-- Canvas API
-
-## 说明
-
-- MARD 色卡用于颜色匹配和界面显示，实际拼豆颜色可能受批次、光线和屏幕显示影响。
-- 图片生成图纸时，应用会按每个拼豆格对应的原图区域采样，而不是只读取单个像素。
-- JSON 编辑记录用于恢复可编辑项目，不是通用图片格式。
-- 应用以桌面端使用为主，并针对不同屏幕比例、分辨率和浏览器缩放做了响应式布局处理。
+项目使用 React、TypeScript、Canvas 2D 和 Three.js。在仓库的 **Settings → Pages** 选择 **GitHub Actions** 后，推送到 `main` 会触发[自动部署](.github/workflows/deploy.yml)。
 
 ## 贡献者
 
-感谢每一位让这个项目变得更好的人：
+感谢 [@RunicBean](https://github.com/RunicBean) 贡献编辑器快捷键、独立操作工具栏和画布用色面板（[PR #1](https://github.com/Jett-Wu/Perler_Beads_Generator/pull/1)）。
 
-- [@RunicBean](https://github.com/RunicBean)：编辑器快捷键、独立操作工具栏、画布已用色号面板（[PR #1](https://github.com/Jett-Wu/Perler_Beads_Generator/pull/1)）
-
-欢迎提交 Issue 或 Pull Request 一起改进。
+欢迎提交 [Issue](https://github.com/Jett-Wu/Perler_Beads_Generator/issues) 或 Pull Request。项目采用 [MIT 协议](LICENSE)。
 
 ---
 
-# Perler Beads Generator
+## English
 
-Live demo: https://jett-wu.github.io/Perler_Beads_Generator/
+**Turn photos and illustrations into printable fuse bead patterns, then follow the chart one color at a time.**
 
-A powerful Perler bead pattern editor for turning images into printable bead charts, with manual editing, layers, reference tracing, usage counting, 3D preview, and high-resolution exports.
+[Open the editor](https://jett-wu.github.io/Perler_Beads_Generator/) · [Try the tabby](docs/tabby.json) · [Printable chart](docs/tabby-pattern.png) · [Local development](#local-development)
 
-![Perler Beads Generator workspace](docs/realistic-workspace.png)
+Drop or paste an image, choose **Cartoon** or **Realistic**, and set the width and color limit. You can also draw from scratch. Your browser handles conversion, editing and export locally. No account or image upload is required.
 
-## Highlights
+<p align="center">
+  <a href="docs/realistic-workspace.png"><img src="docs/realistic-workspace.png" width="1100" alt="Dark editor with a 78 × 62 portrait, a rotating 3D preview and the MARD palette"></a><br>
+  <sub><a href="docs/realistic-source.jpg">Original photo</a> · <a href="docs/realistic-pattern.png">Printable portrait</a> · <a href="docs/cartoon-workspace.png">Cartoon example</a></sub>
+</p>
 
-- **Image-to-pattern conversion** with bead-cell area sampling, cartoon / realistic styles, color limits, tolerance, and background handling.
-- **MARD color matching** with built-in Basic 221-color and Complete 291-color palettes, color groups, recent colors, and fast selection.
-- **Editing tools** including pencil, eraser, fill, clear, recolor, eyedropper, move, copy, paste, mirror, shapes, and text.
-- **Text insertion** for letters, numbers, symbols, and Chinese characters, with horizontal / vertical layout, size, and spacing controls.
-- **Layer workflow** with add, hide, lock, rename, duplicate, drag reorder, current-layer-only view, and per-layer usage counting.
-- **Reference image tracing** with opacity, position, drag, and scale controls for manual tracing or visual checking.
-- **Active-layer adjustments** for brightness, contrast, saturation, temperature, hue, invert, grayscale, black-white, color cleanup, and color limits.
-- **Live 3D preview** with an enlarged viewer and round / square bead display modes.
-- **Usage statistics** by color, custom beads-per-pack settings, and estimated packs.
-- **High-resolution exports** for PNG / PDF patterns, Excel usage workbooks, and JSON edit records.
-- **Local browser-side processing**. Images are processed in the browser and are not uploaded to a server.
+### Make the tabby from the banner
 
-## Gallery
+Download [tabby.json](docs/tabby.json) from the file page, choose **Open project**, then **Bead by color**. The pattern uses **239 beads in 8 colors** on a 29 × 16 grid.
 
-### Realistic Style
+Click an eye to select **C18**. **Color** highlights the full outline. **By row** skips empty rows and lists the columns to fill. On row 11, place eight beads in four pairs at **4–5, 8–9, 19–20 and 23–24**. Choose **Finish color** once you have placed every C18 bead.
 
-| Source | Workspace | Exported Pattern |
-| --- | --- | --- |
-| <img src="docs/realistic-source.jpg" alt="Realistic source image" width="150"> | <img src="docs/realistic-workspace.png" alt="Realistic style workspace" width="390"> | <img src="docs/realistic-pattern.png" alt="Realistic exported pattern" width="390"> |
+![Row 11 of the tabby pattern with all eight C18 positions highlighted](docs/guide-row-en.png)
 
-### Cartoon Style
+Use `←` `→` to change colors, `↑` `↓` to move between rows, and `Ctrl / ⌘ + Z` to undo the last completion mark. Press `Esc` to return to editing. The browser keeps progress for the most recent pattern separately from your project. Reopen the guide in the same browser to resume.
 
-| Source | Workspace | Exported Pattern |
-| --- | --- | --- |
-| <img src="docs/cartoon-source.png" alt="Cartoon source image" width="150"> | <img src="docs/cartoon-workspace.png" alt="Cartoon style workspace" width="390"> | <img src="docs/cartoon-pattern.png" alt="Cartoon exported pattern" width="390"> |
+### Edit, plan and print
 
-### Blank Workspace
+- **Choose colors.** Search the 221- or 291-color MARD palette with `/`, or hold `Alt` and click to sample a bead. Physical colors may vary with lighting, batch and display settings.
+- **Refine the pattern.** Trace a reference, edit layers with 13 tools, merge similar shades and rotate the 3D preview. Use `B` for pencil, `E` for eraser, `G` for fill and `I` for eyedropper. Hold Space and drag to pan. Switch between light, dark and system themes in Preferences.
+- **Plan supplies.** Usage counts each included layer, including overlaps. Set the pack size, check for isolated beads and export an Excel workbook. The assembly guide uses the visible composite.
+- **Print and back up.** Export a cropped or full-size PNG or PDF for each nonempty layer, including hidden ones. Drafts save locally. Use `Ctrl / ⌘ + S` to download an editable JSON backup. Assembly progress stays in the browser.
 
-![Blank workspace](docs/blank-workspace.png)
+### Local development
 
-## Local Development
+With Node.js 22 and npm, run `npm ci` and `npm run dev -- 4173`. Open [localhost](http://127.0.0.1:4173/). After editing the source, run `npm run build` and refresh. To serve an existing `generated/dist/` build, run `npm run preview -- 4173`.
 
-```bash
-npm install
-npm run dev
-```
+Built with React, TypeScript, Canvas 2D and Three.js. Select **GitHub Actions** in **Settings → Pages** to [deploy on pushes to main](.github/workflows/deploy.yml).
 
-Default preview URL:
+### Contributors
 
-```text
-http://127.0.0.1:5174/
-```
+Thanks to [@RunicBean](https://github.com/RunicBean) for keyboard shortcuts, the dedicated action toolbar and the on-canvas color panel ([PR #1](https://github.com/Jett-Wu/Perler_Beads_Generator/pull/1)).
 
-## Build
-
-```bash
-npm run build
-```
-
-Build output:
-
-```text
-generated/dist/
-```
-
-## GitHub Pages Deployment
-
-This project includes a GitHub Pages deployment workflow:
-
-```text
-.github/workflows/deploy.yml
-```
-
-Deployment steps:
-
-1. Push to the `main` branch.
-2. Open `Settings -> Pages` in the GitHub repository.
-3. Set `Build and deployment` to `GitHub Actions`.
-4. Every push to `main` will build and deploy the site automatically.
-
-## Project Structure
-
-```text
-.github/workflows/
-  deploy.yml              # GitHub Pages build and deployment workflow
-
-docs/
-  realistic-workspace.png # README hero image, realistic workspace
-  realistic-pattern.png   # Realistic exported pattern
-  realistic-source.jpg    # Realistic source image
-  cartoon-workspace.png   # Cartoon workspace
-  cartoon-pattern.png     # Cartoon exported pattern
-  cartoon-source.png      # Cartoon source image
-  blank-workspace.png     # Blank workspace preview
-
-scripts/
-  clean-dist.cjs          # Cleans generated/dist
-  post-build.cjs          # Copies styles/vendor files and fixes built imports
-  write-html.cjs          # Writes the static HTML used by GitHub Pages
-  dev-server.cjs          # Local static preview server
-
-src/
-  App.tsx                 # App state, layout, panels, and main interactions
-  WorkspaceCanvas.tsx     # 2D editor canvas, tools, reference image, copy/move/text logic
-  ThreePreview.tsx        # 3D bead preview
-  imageToBeads.ts         # Image-to-bead conversion algorithm
-  palette.ts              # MARD palettes, groups, and color matching
-  project.ts              # Project data, layers, autosave, and import compatibility
-  exporters.ts            # PNG / PDF pattern, Excel usage, and JSON export
-  usage.ts                # Usage summary and isolated bead detection
-  types.ts                # Shared TypeScript types
-  styles.css              # Global styles
-  main.tsx                # React entry
-
-generated/
-  .gitkeep                # Keeps the folder; build output and local caches are ignored
-
-index.html                # Development HTML entry
-package.json              # Scripts and dependencies
-tsconfig.json             # TypeScript config
-tsconfig.build.json       # Build output config
-```
-
-## Stack
-
-- React
-- TypeScript
-- Three.js
-- Canvas API
-
-## Notes
-
-- MARD palette colors are used for matching and display. Real bead colors may vary by batch, lighting, and screen calibration.
-- Image conversion samples the image area covered by each bead cell instead of reading only a single pixel.
-- JSON edit records are for restoring editable projects, not for general image exchange.
-- The app is desktop-first and includes responsive layout handling for different screen ratios, resolutions, and browser zoom levels.
-
-## Contributors
-
-Thanks to everyone who makes this project better:
-
-- [@RunicBean](https://github.com/RunicBean): editor keyboard shortcuts, a separate action toolbar, and the on-canvas color usage panel ([PR #1](https://github.com/Jett-Wu/Perler_Beads_Generator/pull/1))
-
-Issues and pull requests are welcome.
+[Issues](https://github.com/Jett-Wu/Perler_Beads_Generator/issues) and pull requests are welcome. [MIT License](LICENSE)

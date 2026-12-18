@@ -49,9 +49,9 @@ export function createProject(width = 52, height = 52, name = 'Untitled Pattern'
 }
 
 export function withCells(project: BeadProject, cells: Array<string | null>, width = project.width, height = project.height): BeadProject {
-  const normalizedCells = normalizeCells(cells, width, height);
-  const layers = normalizeLayers(project, width, height).map((layer) =>
-    layer.id === project.activeLayerId && !layer.locked ? { ...layer, cells: normalizedCells } : layer,
+  const source = width === project.width && height === project.height ? project.layers : normalizeLayers(project, width, height);
+  const layers = source.map((layer) =>
+    layer.id === project.activeLayerId && !layer.locked ? { ...layer, cells: normalizeCells(cells, width, height) } : layer,
   );
   return {
     ...project,
@@ -77,34 +77,54 @@ export function createLayer(width: number, height: number, name: string): BeadLa
 }
 
 export function withLayers(project: BeadProject, layers: BeadLayer[], activeLayerId = project.activeLayerId): BeadProject {
-  const normalizedLayers = normalizeLayers({ ...project, layers }, project.width, project.height);
-  const nextActiveLayerId = normalizedLayers.some((layer) => layer.id === activeLayerId)
+  const nextActiveLayerId = layers.some((layer) => layer.id === activeLayerId)
     ? activeLayerId
-    : normalizedLayers[0]?.id ?? 'base';
+    : layers[0]?.id ?? 'base';
+  const samePattern = layers.length === project.layers.length && layers.every((layer, i) =>
+    layer.cells === project.layers[i].cells && layer.visible === project.layers[i].visible,
+  );
   return {
     ...project,
-    layers: normalizedLayers,
+    layers,
     activeLayerId: nextActiveLayerId,
-    cells: composeVisibleCells(normalizedLayers, project.width, project.height),
+    cells: samePattern ? project.cells : composeVisibleCells(layers, project.width, project.height),
     updatedAt: new Date().toISOString(),
   };
 }
 
 export function composeVisibleCells(layers: BeadLayer[], width: number, height: number): Array<string | null> {
-  const result = emptyCells(width, height);
-  for (const layer of layers) {
-    if (!layer.visible) continue;
-    const cells = normalizeCells(layer.cells, width, height);
-    cells.forEach((cell, index) => {
-      if (cell) result[index] = cell;
-    });
+  // Edits replace their layer's array. History can share every unchanged layer.
+  const visible = layers.filter((layer) => layer.visible);
+  if (!visible.length) return emptyCells(width, height);
+  const base = normalizeCells(visible[0].cells, width, height);
+  if (visible.length === 1) return base;
+  const result = base.slice();
+  for (let i = 1; i < visible.length; i++) {
+    const cells = visible[i].cells;
+    for (let j = 0; j < result.length; j++) {
+      if (cells[j]) result[j] = cells[j];
+    }
   }
   return result;
 }
 
 export function normalizeProject(project: BeadProject): BeadProject {
-  const width = Number.isFinite(project.width) ? project.width : 29;
-  const height = Number.isFinite(project.height) ? project.height : 29;
+  const { width, height } = project;
+  const validCells = (cells: BeadProject['cells']) => Array.isArray(cells) && cells.length === width * height &&
+    cells.every((id) => id === null || typeof id === 'string');
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 ||
+      (project.name !== undefined && typeof project.name !== 'string') ||
+      (project.layers != null && !Array.isArray(project.layers)) ||
+      (!project.layers?.length && !validCells(project.cells))) {
+    throw new Error('Incomplete pattern data');
+  }
+  // For layered files the composite is a cache. Rebuild it even if it was truncated.
+  const ids = new Set<string>();
+  for (const layer of project.layers ?? []) {
+    if (typeof layer?.id !== 'string' || !layer.id.trim() || ids.has(layer.id) ||
+        typeof layer.name !== 'string' || !validCells(layer.cells)) throw new Error('Invalid layer');
+    ids.add(layer.id);
+  }
   const fallback = createProject(width, height, project.name);
   const settings = {
     ...fallback.settings,
@@ -112,17 +132,9 @@ export function normalizeProject(project: BeadProject): BeadProject {
     showColorCodes: Boolean(project.settings?.showColorCodes || project.settings?.beadDisplayMode === 'print'),
     beadDisplayMode: project.settings?.beadDisplayMode === 'pixel' ? 'pixel' : 'bead',
   } satisfies BeadProject['settings'];
-  const layers = normalizeLayers(
-    {
-      ...fallback,
-      ...project,
-      settings,
-      boardSettings: { ...fallback.boardSettings, ...project.boardSettings },
-      layers: project.layers?.length ? project.layers : fallback.layers,
-    },
-    width,
-    height,
-  );
+  const layers = project.layers?.length
+    ? normalizeLayers(project, width, height)
+    : [{ ...fallback.layers[0], cells: normalizeCells(project.cells, width, height) }];
   return {
     ...fallback,
     ...project,
@@ -138,23 +150,21 @@ export function normalizeProject(project: BeadProject): BeadProject {
 }
 
 function normalizeLayers(project: BeadProject, width: number, height: number): BeadLayer[] {
-  const legacyCells = normalizeCells(project.cells, width, height);
-  const sourceLayers = project.layers?.length ? project.layers : createProject(width, height).layers;
-  return sourceLayers.map((layer, index) => ({
+  return project.layers.map((layer, index) => ({
     ...layer,
     customName: Boolean(layer.customName),
-    cells: normalizeCells(layer.cells ?? (index === 0 ? legacyCells : []), width, height),
+    cells: normalizeCells(layer.cells ?? (index === 0 ? project.cells : undefined), width, height),
   }));
 }
 
 function normalizeCells(cells: Array<string | null> | undefined, width: number, height: number): Array<string | null> {
   const length = width * height;
-  const next = Array.from({ length }, (_, index) => cells?.[index] ?? null);
-  return next;
+  if (cells?.length === length) return cells;
+  return Array.from({ length }, (_, index) => cells?.[index] ?? null);
 }
 
 function emptyCells(width: number, height: number): Array<string | null> {
-  return Array.from({ length: width * height }, () => null);
+  return Array(width * height).fill(null);
 }
 
 export function saveDraft(project: BeadProject): void {
@@ -164,12 +174,9 @@ export function saveDraft(project: BeadProject): void {
 export function loadDraft(): BeadProject | null {
   try {
     const raw = localStorage.getItem(autosaveKey);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as BeadProject;
-    if (!parsed.width || !parsed.height || !Array.isArray(parsed.cells)) return null;
-    return normalizeProject(parsed);
+    return raw === null ? createProject() : normalizeProject(JSON.parse(raw));
   } catch {
-    localStorage.removeItem(autosaveKey);
+    // Signal an unreadable draft so the editor won't overwrite the original.
     return null;
   }
 }

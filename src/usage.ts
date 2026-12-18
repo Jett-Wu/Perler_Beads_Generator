@@ -47,3 +47,17 @@ export function findIsolatedBeads(project: BeadProject): Array<{ layerId: string
   }
   return isolated;
 }
+
+export function summarizeProjectUsage(project: BeadProject): Array<{ color: NonNullable<ReturnType<typeof getColor>>; count: number }> {
+  const counts = new Map<string, number>();
+  project.cells.forEach((colorId) => {
+    if (!colorId) return;
+    counts.set(colorId, (counts.get(colorId) ?? 0) + 1);
+  });
+  return [...counts.entries()]
+    .flatMap(([colorId, count]) => {
+      const color = getColor(colorId);
+      return color ? [{ color, count }] : [];
+    })
+    .sort((a, b) => b.count - a.count || a.color.primaryCode.localeCompare(b.color.primaryCode));
+}

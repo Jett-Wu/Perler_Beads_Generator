@@ -12,9 +12,8 @@ type StyleProfile = {
 };
 
 type SampledCell = {
-  samples: Array<[number, number, number]>;
+  samples: Uint32Array;
   average: [number, number, number] | null;
-  backgroundShare: number;
 };
 
 const styleProfiles: Record<GenerationStyle, StyleProfile> = {
@@ -52,22 +51,23 @@ export async function imageFileToBeads(file: File, options: ConvertOptions): Pro
   context.imageSmoothingEnabled = true;
   context.drawImage(image, 0, 0, sourceWidth, sourceHeight);
   const data = context.getImageData(0, 0, sourceWidth, sourceHeight).data;
+  canvas.width = 0;
   const activePalette = options.palette ?? palette;
   const profile = styleProfiles[options.generationStyle ?? 'cartoon'];
   const requestedSpeckleStrength = options.speckleReduction ?? 0;
   const speckleStrength = requestedSpeckleStrength > 0 ? clampStrength(requestedSpeckleStrength + profile.postStrengthBias) : 0;
   const backgroundColor = estimateBackgroundColor(data, sourceWidth, sourceHeight);
   const sampledCells = sampleGridCells(data, sourceWidth, sourceHeight, width, height, options, backgroundColor, profile, speckleStrength);
-  const ranked = rankPaletteColors(sampledCells, options, activePalette, profile);
+  const ranked = rankPaletteColors(sampledCells, options, activePalette);
   const candidates = selectCandidateColors(ranked, Math.max(2, options.maxColors), activePalette, speckleStrength, profile);
-  const cells = sampledCells.map((cell) => chooseCellColor(cell, candidates, profile));
+  const match = paletteMatcher(candidates);
+  const cells = sampledCells.map((cell) => chooseCellColor(cell, candidates, profile, match));
 
   const mergedCells = mergeSimilarColors(cells, speckleStrength, candidates);
   const compactCells = reduceTinyRegions(mergedCells, width, height, speckleStrength, candidates);
   const reducedCells = reduceSpeckles(compactCells, width, height, speckleStrength, candidates);
-  const colorsUsed = new Set(reducedCells.filter(Boolean)).size;
-  const totalBeads = reducedCells.filter(Boolean).length;
-  return { width, height, cells: reducedCells, colorsUsed, totalBeads };
+  const beads = reducedCells.filter(Boolean);
+  return { width, height, cells: reducedCells, colorsUsed: new Set(beads).size, totalBeads: beads.length };
 }
 
 function loadImage(file: File): Promise<HTMLImageElement> {
@@ -99,10 +99,12 @@ function sampleGridCells(
 ): SampledCell[] {
   const cells: SampledCell[] = [];
   const totalSamples = profile.sampleSide * profile.sampleSide;
+  // Store each RGB triplet as one exact 24-bit value, shared by both matching passes.
+  const samples = new Uint32Array(width * height * totalSamples);
+  let offset = 0;
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
-      const samples: Array<[number, number, number]> = [];
-      let backgroundCount = 0;
+      const start = offset;
       let r = 0;
       let g = 0;
       let b = 0;
@@ -120,44 +122,52 @@ function sampleGridCells(
           const index = (sourceY * sourceWidth + sourceX) * 4;
           const alpha = data[index + 3];
           const rgb: [number, number, number] = [data[index], data[index + 1], data[index + 2]];
-          if (isBackgroundSample(alpha, rgb, options, detectedBackgroundColor)) {
-            backgroundCount += 1;
-            continue;
-          }
+          if (isBackgroundSample(alpha, rgb, options, detectedBackgroundColor)) continue;
           const simplified = simplifySourceRgb(rgb, speckleStrength);
-          samples.push(simplified);
+          samples[offset++] = (simplified[0] << 16) | (simplified[1] << 8) | simplified[2];
           r += simplified[0];
           g += simplified[1];
           b += simplified[2];
         }
       }
 
+      const count = offset - start;
+      if ((totalSamples - count) / totalSamples >= profile.backgroundThreshold) offset = start;
       cells.push({
-        samples,
-        average:
-          samples.length > 0
-            ? [Math.round(r / samples.length), Math.round(g / samples.length), Math.round(b / samples.length)]
-            : null,
-        backgroundShare: backgroundCount / totalSamples,
+        samples: samples.subarray(start, offset),
+        average: profile.useAverageFallback && offset > start
+          ? [Math.round(r / count), Math.round(g / count), Math.round(b / count)]
+          : null,
       });
     }
   }
   return cells;
 }
 
+function paletteMatcher(colors: PaletteColor[]) {
+  const cache = new Map<number, PaletteColor>();
+  return (rgb: number) => {
+    const cached = cache.get(rgb);
+    if (cached) return cached;
+    const color = nearestPaletteColor([rgb >> 16, (rgb >> 8) & 255, rgb & 255], colors);
+    // Keep memory bounded even for photographs with many distinct colors.
+    if (cache.size < 32768) cache.set(rgb, color);
+    return color;
+  };
+}
+
 function rankPaletteColors(
   sampledCells: SampledCell[],
   options: ConvertOptions,
   activePalette: PaletteColor[],
-  profile: StyleProfile,
 ): Array<{ color: PaletteColor; count: number; score: number }> {
   const counts = new Map<string, { color: PaletteColor; count: number }>();
+  const match = paletteMatcher(activePalette);
   let total = 0;
   sampledCells.forEach((cell) => {
-    if (cell.backgroundShare >= profile.backgroundThreshold || cell.samples.length === 0) return;
     cell.samples.forEach((rgb) => {
       total += 1;
-      const color = nearestPaletteColor(rgb, activePalette);
+      const color = match(rgb);
       const bucket = counts.get(color.id) ?? { color, count: 0 };
       bucket.count += 1;
       counts.set(color.id, bucket);
@@ -306,11 +316,11 @@ function candidateDiversityScore(
   return countSignal * distinctBoost * featureBoost;
 }
 
-function chooseCellColor(cell: SampledCell, candidates: PaletteColor[], profile: StyleProfile): string | null {
-  if (cell.backgroundShare >= profile.backgroundThreshold || cell.samples.length === 0) return null;
+function chooseCellColor(cell: SampledCell, candidates: PaletteColor[], profile: StyleProfile, match: ReturnType<typeof paletteMatcher>): string | null {
+  if (cell.samples.length === 0) return null;
   const counts = new Map<string, { color: PaletteColor; count: number }>();
   cell.samples.forEach((rgb) => {
-    const color = nearestPaletteColor(rgb, candidates);
+    const color = match(rgb);
     const bucket = counts.get(color.id) ?? { color, count: 0 };
     bucket.count += 1;
     counts.set(color.id, bucket);

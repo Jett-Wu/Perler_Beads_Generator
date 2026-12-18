@@ -1,47 +1,73 @@
 ﻿import WorkspaceCanvas from './WorkspaceCanvas';
 import ThreePreview from './ThreePreview';
-import { downloadPrintPdf, downloadPrintPng, downloadProjectJson, downloadUsageWorkbook } from './exporters';
+import { downloadDraftBackup, downloadPrintPdf, downloadPrintPng, downloadProjectJson, downloadUsageWorkbook } from './exporters';
 import type { PrintExportOptions } from './exporters';
-import { imageFileToBeads } from './imageToBeads';
 import { basicPalette, colorDistance, completePalette, getColor, nearestPaletteColor } from './palette';
-import { composeVisibleCells, createLayer, createProject, loadDraft, normalizeProject, saveDraft, withCells, withLayers } from './project';
-import { findIsolatedBeads, summarizeUsage } from './usage';
+import { autosaveKey, composeVisibleCells, createLayer, createProject, loadDraft, normalizeProject, saveDraft, withCells, withLayers } from './project';
+import { findIsolatedBeads, summarizeProjectUsage, summarizeUsage } from './usage';
+import { encodeGuide, guideColumns, guideRows, restoreGuide, type GuideProgress } from './guide';
 import type { ArrowKind, BackgroundMode, BeadProject, ClipboardPattern, CopyMode, GenerationStyle, MirrorDirection, MoveMode, RemoveMode, RightClickAction, ShapeFillMode, ShapeKind, TextDirection, ToolId } from './types';
 
 const { useEffect, useMemo, useRef, useState } = React;
 
 type Language = 'zh' | 'en';
 
+type Menu = 'board' | 'view' | 'preferences' | 'export';
+type Theme = 'system' | 'light' | 'dark';
+const themeKey = 'perler-beads-generator:theme';
+const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
 const languageKey = 'perler-beads-generator:language';
+const guideKey = 'perler-beads-generator:guide';
+
+function readPreference(key: string) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
+function savePreference(key: string, value: string) {
+  try { localStorage.setItem(key, value); } catch { /* The preference still applies to this tab. */ }
+}
 
 const ui: Record<Language, any> = {
     zh: {
         appName: '拼豆图纸生成器',
         board: '拼豆板',
+        view: '视图',
+        preferences: '偏好设置',
+        appearance: '外观',
+        guideShort: '逐色',
+        importSettings: '转换设置',
+        conversionSummary: (w: number, n: number) => `宽 ${w || '–'} 格 · ${n} 色`,
         apply: '应用',
         commonSizes: '常用尺寸',
         rightClick: '右键',
         rightClickHint: '右键平移用于拖动画布；右键擦除只清除落点格子，不受橡皮大小影响。',
         pan: '平移',
         erase: '擦除',
-        new: '新建',
-        clear: '清空',
+        new: '新建画布',
+        clear: '清空当前层',
         undo: '撤销',
         redo: '重做',
         exportPatternFull: '导出图纸',
         exportUsageFull: '导出用量',
-        exportRecordFull: '导出编辑',
-        importRecordFull: '导入编辑',
+        exportRecordFull: '保存工程',
+        importRecordFull: '打开工程',
         exportPatternTitle: '导出图纸',
         exportUsageTitle: '导出用量清单 Excel',
-        exportRecordTitle: '导出编辑记录 JSON',
-        importRecordTitle: '导入历史记录 JSON',
+        exportRecordTitle: '保存工程文件 JSON',
+        importRecordTitle: '打开工程文件 JSON',
         usageExported: '用量清单 Excel 已导出。',
-        recordExported: '编辑记录 JSON 已导出。',
-        recordImported: '编辑记录已导入，可继续编辑。',
-        invalidRecord: '这个文件不是有效的拼豆编辑记录。',
-        unreadableRecord: '无法读取这个编辑记录 JSON。',
-        printExportSettings: '图纸设置',
+        recordExported: '已导出工程文件',
+        recordImported: '已打开工程',
+        saveFailed: '草稿未能自动保存，请下载工程',
+        draftPaused: '无法读取旧草稿，自动保存已暂停',
+        backupDraft: '下载旧草稿',
+        resumeSave: '恢复自动保存',
+        confirmResume: '恢复自动保存会用当前工程覆盖旧草稿。确定继续？',
+        regenerate: '用原图替换当前层',
+        hiddenCanvasHint: '当前图层已隐藏',
+        invalidRecord: '工程数据不完整或格式有误',
+        unreadableRecord: '无法读取工程文件',
+
         showColorCodes: '显示色号',
         showGuideLines: '辅助线',
         projectNickname: '作品昵称',
@@ -53,11 +79,36 @@ const ui: Record<Language, any> = {
         optional: '可选',
         exportNow: '导出',
         preview3d: '3D 预览',
-        liveBoard: '实时画板视图',
-        previewEmpty: '暂无 3D 预览',
-        imageToPattern: '导入图片生成',
+        previewEmpty: '拼豆后可旋转预览',
+        previewUnavailable: '当前浏览器无法显示 3D 预览',
+        theme: { system: '跟随系统', light: '浅色', dark: '深色' },
+        importHint: '拖放或粘贴图片',
+        usedColors: '画布用色',
+        searchColors: '查色号',
+        noColors: '当前色卡无此色号',
+        assemble: '逐色拼豆',
+        backToEdit: '返回编辑',
+        placed: '已拼',
+        markPlaced: '完成此色',
+        unmark: '取消完成',
+        allPlaced: '全部拼好',
+        visiblePattern: '可见图案',
+        guideViews: ['全图', '单色', '逐行'],
+        previousRow: '上一行',
+        nextRow: '下一行',
+        undoMark: '撤销标记',
+        startOver: '重新拼',
+        restartHint: '清除这张图的拼豆进度？',
+        guideNotSaved: '无法保存拼豆进度，刷新后将丢失',
+        guideTip: '点图换色 · 拖动平移',
+        rowNumber: (n: number) => `第 ${n} 行`,
+        columns: '列',
+        remaining: (n: number) => `剩 ${n} 颗`,
+        imagePanel: '图片',
+        toolsPanel: '面板',
+        imageToPattern: '图片转拼豆',
         referenceImage: '参考图',
-        uploadReferenceImage: '上传参考图',
+        uploadReferenceImage: '添加参考图',
         showReferenceImage: '显示参考图',
         referenceOpacity: '透明度',
         referenceAdjust: '拖动/缩放',
@@ -66,10 +117,8 @@ const ui: Record<Language, any> = {
         referencePlacement: '显示位置',
         referenceBelow: '拼豆下方',
         referenceAbove: '拼豆上方',
-        referenceHint: '作为临摹底稿',
-        ready: '已选择',
-        noImage: '未选择图片',
-        uploadImage: '上传图片',
+
+        uploadImage: '选择图片',
         width: '宽度',
         colors: '色数上限',
         colorsHint: '生成时使用的拼豆颜色数量上限；数值越低越简洁，越高越细腻。',
@@ -82,7 +131,7 @@ const ui: Record<Language, any> = {
         keepBackground: '保留背景',
         removeWhite: '去除背景',
         preparingPattern: '正在生成图案',
-        autoGenerateHint: '调整参数后会自动更新画布。',
+        autoGenerateHint: '调整参数自动更新原图层。手绘或切换图层后，需手动替换。',
         palette: '调色盘',
         adjustments: '调整',
         adjustmentTitle: '当前图层调整',
@@ -92,8 +141,7 @@ const ui: Record<Language, any> = {
         temperature: '色温',
         hue: '色相',
         resetAdjustments: '重置调整',
-        adjustmentHint: '滑动会直接调整当前图层，可用撤销恢复。',
-        adjustmentLocked: '当前图层已锁定，无法应用调整。',
+        adjustmentHint: '实时调整，可撤销。',
         colorCleanup: '颜色整理',
         colorCleanupHint: '合并相近色，减少碎色。',
         applyColorCleanup: '整理相近颜色',
@@ -107,8 +155,8 @@ const ui: Record<Language, any> = {
         grayscaleEffect: '灰阶',
         blackWhiteEffect: '黑白',
         effectApplied: (name: string, count: number) => `已应用${name}，影响 ${count} 颗拼豆。`,
-        mardBasic: 'MARD 基础版（221色）',
-        mardComplete: 'MARD 完整版（291色）',
+        mardBasic: 'MARD 基础 · 221',
+        mardComplete: 'MARD 完整 · 291',
         recentColors: '最近使用',
         layers: '图层',
         addLayer: '新建图层',
@@ -124,15 +172,13 @@ const ui: Record<Language, any> = {
         totalBeadsLabel: '总颗数',
         colorTypes: '颜色数',
         estimatedPacks: '预计包数',
-        beadsPerPack: '每包数量',
-        perPackUnit: '颗/包',
+        beadsPerPack: '每包颗数',
         countedLayerTitle: '计入图层',
         countAllLayers: '全部图层',
         countCurrentLayer: '当前图层',
-        packUnit: '包',
+        packCount: (count: number) => `${count} 包`,
         noUsage: '暂无用量',
-        brandCodes: '色号品牌',
-        view: '视图',
+        brandCodes: 'MARD 色卡',
         beadShape: '豆子形状',
         roundBeads: '圆形',
         squareBeads: '方形',
@@ -148,23 +194,18 @@ const ui: Record<Language, any> = {
         unlockHint: '解锁后可以继续编辑这一层',
         lockedCanvasHint: '当前图层已锁定',
         manyColors: '颜色较多，可以降低颜色数量。',
-        countedLayers: (count: number) => `已计入 ${count} 个图层`,
         noCountedLayers: '没有图层计入用量。',
-        cell: '格子',
-        hoverBoard: '移动到画布上',
         empty: '空',
         language: '语言',
         fit: '适配',
         close: '关闭',
         expandPreview: '放大 3D 预览',
-        workspaceReady: '工作区已就绪。',
         heightFromRatio: '高度将按图片比例计算。',
-        status: (width: number, height: number, beads: number, colors: number) => `${width} * ${height} - ${beads} 颗 - ${colors} 色`,
-        panelStatus: (width: number, height: number, colors: number, beads: number, boards: number) => `${width} * ${height} - ${colors} 色 - ${beads} 颗 - ${boards} 块板`,
+        colorCount: (n: number) => `${n} 色`,
         isolatedBeads: (count: number) => (count > 0 ? `${count} 颗拼豆无相邻，熨烫时留意。` : '没有无相邻拼豆。'),
         showIsolatedBeads: '显示无相邻拼豆',
         hideIsolatedBeads: '隐藏无相邻拼豆',
-        eraserSize: '橡皮大小',
+        eraserSize: '橡皮直径',
         removeScope: '消除范围',
         removeSameConnected: '同色连续',
         removeAllSameColor: '所有同色',
@@ -200,62 +241,68 @@ const ui: Record<Language, any> = {
         textPlaceholder: '文字 / 数字 / 字母 / 符号',
         clipboardPreview: '剪贴预览',
         clipboardEmpty: <>先用复制工具选择<br />复制范围</>,
-        clipboardSize: (width: number, height: number, beads: number) => `${width} * ${height} - ${beads} 颗`,
+        clipboardSize: (width: number, height: number, beads: number) => `${width} × ${height} - ${beads} 颗`,
         resetClipboard: '重置剪贴预览',
         copyScope: '复制范围',
         copyConnected: '连续块',
         copySelection: '多选拼豆',
         copySelectionHint: '左键选择或取消要复制的拼豆',
-        copiedPattern: (width: number, height: number, beads: number) => `已复制 ${width} * ${height} 图案，${beads} 颗。`,
+        copiedPattern: (width: number, height: number, beads: number) => `已复制 ${width} × ${height} 图案，${beads} 颗。`,
         copySelectionUpdated: (beads: number) => `已选择 ${beads} 颗拼豆。`,
         clipboardReset: '剪贴预览已重置。',
         pastedPattern: '已粘贴图案。',
         recoloredBeads: (count: number) => `已替换 ${count} 颗同色拼豆。`,
-        brushCells: (count: number) => `${formatBrushSize(count)} 格`,
+        brushCells: (count: number) => count ? `${count} 格` : '单格',
         tools: {
             pencil: { title: '画笔', hint: '绘制拼豆' },
-            eraser: { title: '橡皮', hint: '清除格子' },
+            eraser: { title: '橡皮', hint: '清除格子，按 [ ] 调大小' },
             fill: { title: '填充', hint: '填充区域' },
             remove: { title: '消除', hint: '清除连续区域' },
             recolor: { title: '换色', hint: '替换同色拼豆' },
-            eyedropper: { title: '吸管', hint: '拾取颜色' },
+            eyedropper: { title: '吸管', hint: '拾取颜色，Alt + 单击可临时取色' },
             move: { title: '移动', hint: '移动当前图层图案' },
             copy: { title: '复制', hint: '复制连续图案' },
             paste: { title: '粘贴', hint: '粘贴已复制图案' },
             mirror: { title: '镜像', hint: '翻转当前图层图案' },
             shape: { title: '形状', hint: '绘制基础几何图形' },
-            text: { title: '文字', hint: '插入点阵文字' },
+            text: { title: '文字', hint: '插入点阵文字，按 [ ] 调高度' },
             pan: { title: '拖动', hint: '拖动画布' },
         },
     },
     en: {
-        appName: 'Perler Beads Generator',
+        appName: <>Perler Beads<span> Generator</span></>,
         board: 'Pegboard',
+        view: 'View',
+        preferences: 'Preferences',
+        appearance: 'Appearance',
+        guideShort: 'Guide',
+        importSettings: 'Conversion',
+        conversionSummary: (w: number, n: number) => `${w || '–'} wide · ${n} colors`,
         apply: 'Apply',
-        commonSizes: 'Common sizes',
+        commonSizes: 'Presets',
         rightClick: 'Right click',
         rightClickHint: 'Right-click pan drags the canvas; right-click erase clears only the pointed cell and ignores eraser size.',
         pan: 'Pan',
         erase: 'Erase',
-        new: 'New',
-        clear: 'Clear',
+        new: 'New canvas',
+        clear: 'Clear current layer',
         undo: 'Undo',
         redo: 'Redo',
-        exportPatternFull: 'Export pattern',
-        exportUsageFull: 'Export usage',
-        exportRecordFull: 'Export edit',
-        importRecordFull: 'Import edit',
+        exportPatternFull: 'Export',
+        exportUsageFull: 'Usage',
+        exportRecordFull: 'Save project',
+        importRecordFull: 'Open project',
         exportPatternTitle: 'Export pattern',
         exportUsageTitle: 'Export usage workbook',
-        exportRecordTitle: 'Export edit record JSON',
-        importRecordTitle: 'Import edit history JSON',
+        exportRecordTitle: 'Save project as JSON',
+        importRecordTitle: 'Open JSON project',
         usageExported: 'Usage workbook exported.',
-        recordExported: 'Edit record JSON exported.',
-        recordImported: 'Edit record imported. You can keep editing.',
-        invalidRecord: 'This file is not a valid edit record.',
-        unreadableRecord: 'Could not read this edit record JSON.',
-        printExportSettings: 'Pattern settings',
-        showColorCodes: 'Color codes',
+        recordExported: 'Project exported',
+        recordImported: 'Project opened',
+        invalidRecord: 'Incomplete or invalid project data',
+        unreadableRecord: 'Could not read the project file',
+
+        showColorCodes: 'Codes',
         showGuideLines: 'Guide lines',
         projectNickname: 'Pattern name',
         authorNickname: 'Author name',
@@ -266,23 +313,46 @@ const ui: Record<Language, any> = {
         optional: 'Optional',
         exportNow: 'Export',
         preview3d: '3D Preview',
-        liveBoard: 'Live board view',
-        previewEmpty: 'No 3D preview yet',
+        previewEmpty: 'Add beads to preview in 3D',
+        previewUnavailable: '3D preview unavailable in this browser',
+        theme: { system: 'System', light: 'Light', dark: 'Dark' },
+        importHint: 'Drop or paste an image',
+        usedColors: 'On canvas',
+        searchColors: 'Find code',
+        noColors: 'No match in this palette',
+        assemble: 'Bead by color',
+        backToEdit: 'Back to editor',
+        placed: 'Placed',
+        markPlaced: 'Finish color',
+        unmark: 'Undo finish',
+        allPlaced: 'All done',
+        visiblePattern: 'Visible pattern',
+        guideViews: ['Full', 'Color', 'By row'],
+        previousRow: 'Previous row',
+        nextRow: 'Next row',
+        undoMark: 'Undo mark',
+        startOver: 'Start over',
+        restartHint: 'Reset assembly progress for this pattern?',
+        guideNotSaved: 'Progress cannot be saved and will be lost on reload',
+        guideTip: 'Tap to pick · Drag to pan',
+        rowNumber: (n: number) => `Row ${n}`,
+        columns: 'Cols',
+        remaining: (n: number) => `${n} left`,
+        imagePanel: 'Images',
+        toolsPanel: 'Panels',
         imageToPattern: 'Import Image',
-        referenceImage: 'Reference Image',
+        referenceImage: 'Reference',
         uploadReferenceImage: 'Upload reference',
         showReferenceImage: 'Show reference',
-        referenceOpacity: 'Opacity',
+        referenceOpacity: 'Transparency',
         referenceAdjust: 'Move/scale',
         referenceAdjustHint: 'Moving/scaling reference image',
         resetReferenceTransform: 'Reset position',
-        referencePlacement: 'Display position',
-        referenceBelow: 'Below beads',
-        referenceAbove: 'Above beads',
-        referenceHint: 'Tracing guide',
-        ready: 'Ready',
-        noImage: 'No image',
-        uploadImage: 'Upload image',
+        referencePlacement: 'Position',
+        referenceBelow: 'Below',
+        referenceAbove: 'Above',
+
+        uploadImage: 'Choose image',
         width: 'Width',
         colors: 'Color limit',
         colorsHint: 'Maximum bead colors used in generation; lower is simpler, higher keeps more detail.',
@@ -292,10 +362,17 @@ const ui: Record<Language, any> = {
         tolerance: 'Tolerance',
         toleranceHint: 'Higher tolerance removes more pixels close to the background color; lower tolerance keeps more edge detail.',
         background: 'Background',
-        keepBackground: 'Keep background',
-        removeWhite: 'Remove background',
+        keepBackground: 'Keep',
+        removeWhite: 'Remove',
         preparingPattern: 'Generating pattern',
-        autoGenerateHint: 'Changes update the canvas automatically.',
+        autoGenerateHint: 'Settings update the original layer until you edit it or switch layers.',
+        saveFailed: 'Autosave failed. Download your project',
+        draftPaused: 'Draft unreadable. Autosave paused.',
+        backupDraft: 'Download old draft',
+        resumeSave: 'Resume autosave',
+        confirmResume: 'Resuming will replace the old draft with your current project. Continue?',
+        regenerate: 'Replace layer from image',
+        hiddenCanvasHint: 'Current layer hidden',
         palette: 'Palette',
         adjustments: 'Adjust',
         adjustmentTitle: 'Active layer adjustment',
@@ -305,8 +382,7 @@ const ui: Record<Language, any> = {
         temperature: 'Temperature',
         hue: 'Hue',
         resetAdjustments: 'Reset adjustments',
-        adjustmentHint: 'Sliders adjust the active layer directly; Undo can restore it.',
-        adjustmentLocked: 'The active layer is locked.',
+        adjustmentHint: 'Live changes can be undone.',
         colorCleanup: 'Color cleanup',
         colorCleanupHint: 'Merge close colors and reduce speckles.',
         applyColorCleanup: 'Merge close colors',
@@ -320,8 +396,8 @@ const ui: Record<Language, any> = {
         grayscaleEffect: 'Grayscale',
         blackWhiteEffect: 'B/W',
         effectApplied: (name: string, count: number) => `${name} applied to ${count} beads.`,
-        mardBasic: 'MARD Basic (221 colors)',
-        mardComplete: 'MARD Complete (291 colors)',
+        mardBasic: 'MARD Basic · 221',
+        mardComplete: 'MARD Full · 291',
         recentColors: 'Recent',
         layers: 'Layers',
         addLayer: 'New layer',
@@ -329,31 +405,29 @@ const ui: Record<Language, any> = {
         duplicateLayer: 'Duplicate layer',
         renameLayer: 'Rename layer',
         reorderLayer: 'Drag to reorder layer',
-        activeLayer: 'Active layer',
+        activeLayer: 'Active',
         hiddenLayer: 'Hidden',
         lockedLayer: 'Locked',
-        layerBeadCount: (count: number) => `${count} beads`,
+        layerBeadCount: (count: number) => `${count} ${count === 1 ? 'bead' : 'beads'}`,
         usage: 'Usage',
         totalBeadsLabel: 'Total beads',
         colorTypes: 'Colors',
         estimatedPacks: 'Est. packs',
         beadsPerPack: 'Beads per pack',
-        perPackUnit: 'beads/pack',
         countedLayerTitle: 'Counted layers',
         countAllLayers: 'All layers',
         countCurrentLayer: 'Current layer',
-        packUnit: 'packs',
+        packCount: (count: number) => `${count} ${count === 1 ? 'pack' : 'packs'}`,
         noUsage: 'No usage yet',
-        brandCodes: 'Brand codes',
-        view: 'View',
+        brandCodes: 'MARD palette',
         beadShape: 'Bead shape',
         roundBeads: 'Round',
         squareBeads: 'Square',
-        layerOverlap: 'Overlap cells',
+        layerOverlap: 'Overlap',
         showActiveLayerOnly: 'Current layer only',
         grid: 'Grid',
-        coordinates: 'Coordinates',
-        countLayer: 'Count this layer in usage',
+        coordinates: 'Coords',
+        countLayer: 'Include in usage',
         eye: 'Eye',
         lock: 'Lock',
         unlock: 'Unlock',
@@ -361,23 +435,18 @@ const ui: Record<Language, any> = {
         unlockHint: 'Unlock this layer to edit it again',
         lockedCanvasHint: 'Current layer is locked',
         manyColors: 'Many colors; consider lowering max colors.',
-        countedLayers: (count: number) => `${count} layers counted`,
         noCountedLayers: 'No layers counted in usage.',
-        cell: 'Cell',
-        hoverBoard: 'Hover the board',
         empty: 'empty',
         language: 'Language',
         fit: 'Fit',
         close: 'Close',
         expandPreview: 'Expand 3D preview',
-        workspaceReady: 'Workspace ready.',
         heightFromRatio: 'Height is calculated from the image ratio.',
-        status: (width: number, height: number, beads: number, colors: number) => `${width} * ${height} - ${beads} beads - ${colors} colors`,
-        panelStatus: (width: number, height: number, colors: number, beads: number, boards: number) => `${width} * ${height} - ${colors} colors - ${beads} beads - ${boards} boards`,
+        colorCount: (n: number) => `${n} ${n === 1 ? 'color' : 'colors'}`,
         isolatedBeads: (count: number) => (count > 0 ? `${count} beads have no neighbors; watch when fusing.` : 'No beads without neighbors.'),
         showIsolatedBeads: 'Show beads without neighbors',
         hideIsolatedBeads: 'Hide beads without neighbors',
-        eraserSize: 'Eraser size',
+        eraserSize: 'Eraser diameter',
         removeScope: 'Clear range',
         removeSameConnected: 'Same area',
         removeAllSameColor: 'All same',
@@ -413,7 +482,7 @@ const ui: Record<Language, any> = {
         textPlaceholder: 'Text / numbers / letters / symbols',
         clipboardPreview: 'Clipboard',
         clipboardEmpty: 'Copy a pattern first',
-        clipboardSize: (width: number, height: number, beads: number) => `${width} * ${height} - ${beads} beads`,
+        clipboardSize: (width: number, height: number, beads: number) => `${width} × ${height} - ${beads} beads`,
         resetClipboard: 'Reset clipboard preview',
         copyScope: 'Copy range',
         copyConnected: 'Connected',
@@ -424,20 +493,20 @@ const ui: Record<Language, any> = {
         clipboardReset: 'Clipboard preview reset.',
         pastedPattern: 'Pattern pasted.',
         recoloredBeads: (count: number) => `${count} matching beads recolored.`,
-        brushCells: (count: number) => `${formatBrushSize(count)} cells`,
+        brushCells: (count: number) => count ? `${count} ${count === 1 ? 'cell' : 'cells'}` : 'Single cell',
         tools: {
             pencil: { title: 'Pencil', hint: 'Paint beads' },
-            eraser: { title: 'Eraser', hint: 'Clear cells' },
+            eraser: { title: 'Eraser', hint: 'Clear cells, resize with [ ]' },
             fill: { title: 'Fill', hint: 'Fill an area' },
             remove: { title: 'Clear', hint: 'Clear connected area' },
             recolor: { title: 'Recolor', hint: 'Replace matching beads' },
-            eyedropper: { title: 'Dropper', hint: 'Pick color' },
+            eyedropper: { title: 'Dropper', hint: 'Pick color or Alt + click for a temporary pick' },
             move: { title: 'Move', hint: 'Move active layer artwork' },
             copy: { title: 'Copy', hint: 'Copy connected pattern' },
             paste: { title: 'Paste', hint: 'Paste copied pattern' },
             mirror: { title: 'Mirror', hint: 'Flip active layer artwork' },
             shape: { title: 'Shape', hint: 'Draw basic geometry' },
-            text: { title: 'Text', hint: 'Insert dot text' },
+            text: { title: 'Text', hint: 'Insert dot text, resize with [ ]' },
             pan: { title: 'Drag', hint: 'Drag canvas' },
         },
     },
@@ -459,15 +528,15 @@ const tools: Array<{ id: ToolId; shortcut: string }> = [
   { id: 'pan', shortcut: 'H' },
 ];
 
-function formatBrushSize(value: number): string {
-  return Number.isInteger(value) ? String(value) : value.toFixed(1);
+function hasOptions(tool: ToolId) {
+  return tool !== 'fill' && tool !== 'eyedropper' && tool !== 'recolor';
 }
 
 const sizePresets = [
-  { label: '52 * 52', width: 52, height: 52 },
-  { label: '78 * 78', width: 78, height: 78 },
-  { label: '104 * 104', width: 104, height: 104 },
-  { label: '156 * 156', width: 156, height: 156 },
+  { label: '52 × 52', width: 52, height: 52 },
+  { label: '78 × 78', width: 78, height: 78 },
+  { label: '104 × 104', width: 104, height: 104 },
+  { label: '156 × 156', width: 156, height: 156 },
 ];
 
 const defaultImportSettings = {
@@ -489,7 +558,6 @@ const defaultAdjustments: AdjustmentSettings = {
   hue: 0,
 };
 
-type HoverCell = { x: number; y: number; colorId: string | null };
 type DragTarget = { id: string; edge: 'before' | 'after' };
 type PaletteMode = 'basic' | 'complete';
 type FloatingHelp = { text: string; left: number; top: number };
@@ -503,17 +571,51 @@ type AdjustmentSettings = {
   hue: number;
 };
 
+function useImageUrl(file: File | null) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    const next = file && URL.createObjectURL(file);
+    setUrl(next);
+    return () => { if (next) URL.revokeObjectURL(next); };
+  }, [file]);
+  return url;
+}
+
 export default function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const referenceInputRef = useRef<HTMLInputElement | null>(null);
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
-  const autoGenerateShouldCommitRef = useRef(false);
-  const generationRequestRef = useRef(0);
-  const adjustmentSessionRef = useRef<{ layerId: string | null; baseCells: Array<string | null> }>({ layerId: null, baseCells: [] });
-  const soloVisibilitySnapshotRef = useRef<Record<string, boolean> | null>(null);
-  const [language, setLanguage] = useState<Language>(() => (localStorage.getItem(languageKey) === 'en' ? 'en' : 'zh'));
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const adjustmentSessionRef = useRef<{ baseCells: BeadProject['cells']; result: BeadProject['cells'] } | null>(null);
+  const [language, setLanguage] = useState<Language>(() => (readPreference(languageKey) === 'en' ? 'en' : 'zh'));
+  const [theme, setTheme] = useState<Theme>(() => {
+    const stored = readPreference(themeKey);
+    return stored === 'light' || stored === 'dark' ? stored : 'system';
+  });
+  const [systemDark, setSystemDark] = useState(systemTheme.matches);
+  const dark = theme === 'system' ? systemDark : theme === 'dark';
+  const [drawer, setDrawer] = useState<'images' | 'panels' | null>(null);
+  const [hideLeft, setHideLeft] = useState(false);
+  const [hideRight, setHideRight] = useState(false);
+  const [guide, setGuide] = useState<GuideProgress | null>(null);
+  const [previousGuide, setPreviousGuide] = useState<{ progress: GuideProgress; overview: boolean } | null>(null);
+  const unsavedGuide = useRef<string | null>(null);
+  const guideId = guide?.current ?? null;
+  const placed = guide?.placed ?? [];
+  const [showAll, setShowAll] = useState(false);
+  const guiding = guideId !== null;
   const text = ui[language];
-  const [project, setProject] = useState<BeadProject>(() => loadDraft() ?? createProject());
+  const [draft, setProject] = useState(loadDraft);
+  const [draftIssue, setDraftIssue] = useState(() => draft ? null : readPreference(autosaveKey) === null ? 'blocked' : 'corrupt');
+  const project = useMemo(() => draft ?? createProject(), [draft]);
+  const { layers } = project;
+  const activeLayer = layers.find((layer) => layer.id === project.activeLayerId) ?? layers[0];
+  const hidden = !activeLayer.visible && !project.settings.showActiveLayerOnly;
+  const editBlock = activeLayer.locked ? text.lockedCanvasHint : hidden ? text.hiddenCanvasHint : '';
+  const latestProject = useRef(project);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const saveTimer = useRef<number | undefined>(undefined);
+  const dragging = useRef(false);
   const [selectedColorId, setSelectedColorId] = useState(defaultColorId);
   const [recentColorIds, setRecentColorIds] = useState(defaultRecentColorIds);
   const [tool, setTool] = useState<ToolId>('pencil');
@@ -529,7 +631,8 @@ export default function App() {
   const [textToolDirection, setTextToolDirection] = useState<TextDirection>('horizontal');
   const [textToolSize, setTextToolSize] = useState(17);
   const [textToolSpacing, setTextToolSpacing] = useState(1);
-  const [showPrintExportPanel, setShowPrintExportPanel] = useState(false);
+  const [menu, setMenu] = useState<Menu | null>(null);
+  const [showUsed, setShowUsed] = useState(false);
   const [printExportOptions, setPrintExportOptions] = useState<PrintExportOptions>({
     format: 'png',
     exportBounds: 'pattern',
@@ -538,22 +641,18 @@ export default function App() {
     projectName: '',
     authorName: '',
   });
-  const [showPencilOptions, setShowPencilOptions] = useState(false);
-  const [showEraserOptions, setShowEraserOptions] = useState(false);
-  const [showRemoveOptions, setShowRemoveOptions] = useState(false);
-  const [showMoveOptions, setShowMoveOptions] = useState(false);
-  const [showMirrorOptions, setShowMirrorOptions] = useState(false);
-  const [showShapeOptions, setShowShapeOptions] = useState(false);
-  const [showTextOptions, setShowTextOptions] = useState(false);
-  const [showClipboardOptions, setShowClipboardOptions] = useState(false);
-  const [showPanOptions, setShowPanOptions] = useState(false);
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const [clipboardPattern, setClipboardPattern] = useState<ClipboardPattern | null>(null);
   const [copyMode, setCopyMode] = useState<CopyMode>('connected');
   const [copySelectionIndices, setCopySelectionIndices] = useState<number[]>([]);
-  const [pendingFile, setPendingFile] = useState<File | null>(null);
-  const [pendingImageUrl, setPendingImageUrl] = useState<string | null>(null);
+  const [imageRequest, setImageRequest] = useState<{ file: File; layerId: string } | null>(null);
+  const [sourceCells, setSourceCells] = useState<BeadProject['cells'] | null>(null);
+  const pendingFile = imageRequest?.file ?? null;
+  const autoUpdate = imageRequest?.layerId === activeLayer.id && sourceCells === activeLayer.cells;
+  const pendingImageUrl = useImageUrl(pendingFile);
   const [referenceFile, setReferenceFile] = useState<File | null>(null);
-  const [referenceImageUrl, setReferenceImageUrl] = useState<string | null>(null);
+  const customReferenceUrl = useImageUrl(referenceFile);
+  const referenceImageUrl = customReferenceUrl ?? pendingImageUrl;
   const [referenceVisible, setReferenceVisible] = useState(false);
   const [referenceOpacity, setReferenceOpacity] = useState(0.35);
   const [referenceScale, setReferenceScale] = useState(1);
@@ -568,9 +667,9 @@ export default function App() {
   const [backgroundMode, setBackgroundMode] = useState<BackgroundMode>(defaultImportSettings.backgroundMode);
   const [tolerance, setTolerance] = useState(defaultImportSettings.tolerance);
   const [isGenerating, setIsGenerating] = useState(false);
-  const [notice, setNotice] = useState(text.workspaceReady);
+  const [notice, setNotice] = useState('');
   const [floatingHelp, setFloatingHelp] = useState<FloatingHelp | null>(null);
-  const [hoverCell, setHoverCell] = useState<HoverCell | null>(null);
+  const [query, setQuery] = useState('');
   const [highlightedColorId, setHighlightedColorId] = useState<string | null>(null);
   const [showIsolatedBeads, setShowIsolatedBeads] = useState(false);
   const [rightTab, setRightTab] = useState<'palette' | 'layers' | 'usage' | 'adjustments'>('palette');
@@ -585,43 +684,32 @@ export default function App() {
   const [layerColorLimit, setLayerColorLimit] = useState(16);
   const [past, setPast] = useState<BeadProject[]>([]);
   const [future, setFuture] = useState<BeadProject[]>([]);
-  const usage = useMemo(() => summarizeUsage(project), [project]);
+  const usage = useMemo(() => summarizeUsage(project), [project.layers, project.settings.beadsPerPack]);
   const totalBeads = usage.reduce((sum, row) => sum + row.count, 0);
   const totalPacks = usage.reduce((sum, row) => sum + row.packs, 0);
   const boardCount =
     Math.ceil(project.width / project.boardSettings.boardWidth) *
     Math.ceil(project.height / project.boardSettings.boardHeight);
-  const isolatedBeadRefs = useMemo(() => findIsolatedBeads(project), [project]);
+  const isolatedBeadRefs = useMemo(
+    () => (rightTab === 'usage' || showIsolatedBeads ? findIsolatedBeads(project) : []),
+    [project, rightTab, showIsolatedBeads],
+  );
   const isolatedBeads = isolatedBeadRefs.length;
   const isolatedCellIndices = useMemo(
-    () => (showIsolatedBeads ? [...new Set(isolatedBeadRefs.map((item) => item.index))] : []),
-    [isolatedBeadRefs, showIsolatedBeads],
+    () => (!guiding && showIsolatedBeads ? [...new Set(isolatedBeadRefs.map((item) => item.index))] : []),
+    [isolatedBeadRefs, showIsolatedBeads, guiding],
   );
   const selectedColor = getColor(selectedColorId);
   const activePalette = paletteMode === 'basic' ? basicPalette : completePalette;
-  const recentColors = recentColorIds.flatMap((id) => {
-    const color = activePalette.find((item) => item.id === id);
-    return color ? [color] : [];
-  });
-  const paletteGroups = useMemo(
-    () => [
-      { id: 'all', label: 'All' },
-      ...[...new Set(activePalette.map((color) => color.group))].map((group) => ({ id: group, label: group })),
-    ],
-    [activePalette],
-  );
+  const recentColors = recentColorIds.map(getColor);
+  const paletteGroups = useMemo(() => ['all', ...new Set(activePalette.map((color) => color.group))], [activePalette]);
+  const search = query.trim().toUpperCase();
   const visiblePalette = useMemo(
-    () => (paletteGroup === 'all' ? activePalette : activePalette.filter((color) => color.group === paletteGroup)),
-    [activePalette, paletteGroup],
+    () => activePalette.filter((color) => search
+      ? color.primaryCode.startsWith(search)
+      : paletteGroup === 'all' || color.group === paletteGroup),
+    [activePalette, paletteGroup, search],
   );
-
-  function displayCode(color: NonNullable<typeof selectedColor>): string {
-    return color.primaryCode;
-  }
-
-  function displayName(color: NonNullable<typeof selectedColor>): string {
-    return color.name;
-  }
 
   function showFloatingHelp(anchor: HTMLElement, tooltip: string) {
     const rect = anchor.getBoundingClientRect();
@@ -630,13 +718,12 @@ export default function App() {
     setFloatingHelp({
       text: tooltip,
       left,
-      top: rect.top + rect.height / 2,
+      top: Math.max(70, Math.min(window.innerHeight - 70, rect.top + rect.height / 2)),
     });
   }
 
   function imageHelpProps(tooltip: string) {
     return {
-      'data-tooltip': tooltip,
       'aria-label': tooltip,
       tabIndex: 0,
       onMouseEnter: (event: React.MouseEvent<HTMLElement>) => showFloatingHelp(event.currentTarget, tooltip),
@@ -644,11 +731,6 @@ export default function App() {
       onFocus: (event: React.FocusEvent<HTMLElement>) => showFloatingHelp(event.currentTarget, tooltip),
       onBlur: () => setFloatingHelp(null),
     };
-  }
-
-  function displayCodeById(colorId: string): string {
-    const color = getColor(colorId);
-    return color ? displayCode(color) : '';
   }
 
   function layerDisplayName(layer: BeadProject['layers'][number], index: number): string {
@@ -688,47 +770,81 @@ export default function App() {
     if (!isVisible) states.push(text.hiddenLayer);
     if (isLocked) states.push(text.lockedLayer);
     states.push(countText);
-    return states.join(' - ');
+    return states.join(' · ');
   }
 
   useEffect(() => {
-    saveDraft(project);
-  }, [project]);
+    const sync = () => setSystemDark(systemTheme.matches);
+    systemTheme.addEventListener('change', sync);
+    return () => systemTheme.removeEventListener('change', sync);
+  }, []);
+
+  React.useLayoutEffect(() => {
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    savePreference(themeKey, theme);
+  }, [dark, theme]);
+
+  const flushDraft = React.useCallback(() => {
+    if (saveTimer.current === undefined) return;
+    window.clearTimeout(saveTimer.current);
+    saveTimer.current = undefined;
+    try {
+      saveDraft(latestProject.current);
+      setSaveFailed(false);
+    } catch {
+      setSaveFailed(true);
+    }
+  }, []);
+
+  // Bound the cost of long strokes, and save the last point before leaving.
+  React.useLayoutEffect(() => {
+    latestProject.current = project;
+    if (draftIssue) return;
+    saveTimer.current ??= window.setTimeout(flushDraft, 200);
+    if (!dragging.current) flushDraft();
+  }, [project, draftIssue, flushDraft]);
 
   useEffect(() => {
-    localStorage.setItem(languageKey, language);
+    const start = () => { dragging.current = true; };
+    const end = () => { dragging.current = false; flushDraft(); };
+    const events = ['pointerup', 'pointercancel', 'blur', 'pagehide', 'visibilitychange'];
+    window.addEventListener('pointerdown', start, true);
+    events.forEach((name) => window.addEventListener(name, end));
+    return () => {
+      window.removeEventListener('pointerdown', start, true);
+      events.forEach((name) => window.removeEventListener(name, end));
+      flushDraft();
+    };
+  }, [flushDraft]);
+
+  useEffect(() => {
+    savePreference(languageKey, language);
     document.documentElement.lang = language;
   }, [language]);
 
   useEffect(() => {
-    if (!showPrintExportPanel) return;
-    function onPrintExportKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') setShowPrintExportPanel(false);
-    }
-    function onPrintExportPointerDown(event: PointerEvent) {
+    if (!menu) return;
+    const dismiss = (event: Event) => {
       const target = event.target;
-      if (target instanceof HTMLElement && target.closest('.print-export-menu')) return;
-      setShowPrintExportPanel(false);
-    }
-    window.addEventListener('keydown', onPrintExportKeyDown);
-    window.addEventListener('pointerdown', onPrintExportPointerDown);
-    return () => {
-      window.removeEventListener('keydown', onPrintExportKeyDown);
-      window.removeEventListener('pointerdown', onPrintExportPointerDown);
+      if (!(target instanceof Element) || target.closest(`.${menu}-menu`)) return;
+      setMenu(null);
+      // The first tap on the board dismisses the menu without placing a bead.
+      if (event.type === 'pointerdown' && target.matches('.canvas')) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
     };
-  }, [showPrintExportPanel]);
-
-  useEffect(() => {
+    const breakpoint = window.matchMedia('(max-width: 980px)');
+    const close = () => setMenu(null);
+    window.addEventListener('pointerdown', dismiss, true);
+    window.addEventListener('focusin', dismiss);
+    breakpoint.addEventListener('change', close);
     return () => {
-      if (pendingImageUrl) URL.revokeObjectURL(pendingImageUrl);
+      window.removeEventListener('pointerdown', dismiss, true);
+      window.removeEventListener('focusin', dismiss);
+      breakpoint.removeEventListener('change', close);
     };
-  }, [pendingImageUrl]);
-
-  useEffect(() => {
-    return () => {
-      if (referenceImageUrl) URL.revokeObjectURL(referenceImageUrl);
-    };
-  }, [referenceImageUrl]);
+  }, [menu]);
 
   useEffect(() => {
     setCanvasWidth(project.width);
@@ -736,45 +852,45 @@ export default function App() {
   }, [project.width, project.height]);
 
   useEffect(() => {
-    setNotice((current: string) => {
-      if (current === ui.zh.workspaceReady || current === ui.en.workspaceReady) return text.workspaceReady;
-      const zhGenerated = current.match(/^(\d+) 色 - (\d+) 颗 - 可编辑图案已生成。$/);
-      if (zhGenerated) return `${zhGenerated[1]} colors - ${zhGenerated[2]} beads - editable pattern ready.`;
-      const enGenerated = current.match(/^(\d+) colors - (\d+) beads - editable pattern ready\.$/);
-      if (enGenerated) return `${enGenerated[1]} 色 - ${enGenerated[2]} 颗 - 可编辑图案已生成。`;
-      return current;
-    });
-  }, [language, text.workspaceReady]);
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(''), 3200);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
   useEffect(() => {
-    if (!activePalette.some((color) => color.id === selectedColorId)) {
-      setSelectedColorId(activePalette[0].id);
-    }
-    if (!paletteGroups.some((group) => group.id === paletteGroup)) {
-      setPaletteGroup('all');
-    }
-  }, [activePalette, paletteGroups, paletteGroup, selectedColorId]);
-
-  useEffect(() => {
+    if (guiding || menu) return;
     function onPaste(event: ClipboardEvent) {
+      if (document.querySelector('.three-preview-modal') || (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable]'))) return;
       const file = [...(event.clipboardData?.files ?? [])].find((item) => item.type.startsWith('image/'));
       if (file) handleImageFile(file);
     }
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, []);
+  }, [guiding, menu, activeLayer, editBlock, language]);
 
   useEffect(() => {
-    if (!pendingFile) return;
+    // Only image or parameter changes trigger generation, never undo or a layer switch.
+    if (!autoUpdate || editBlock || !Number.isInteger(convertWidth) || convertWidth < 8 || convertWidth > 180) return;
+    let cancelled = false;
+    setIsGenerating(true);
     const timer = window.setTimeout(() => {
-      const shouldCommit = autoGenerateShouldCommitRef.current;
-      autoGenerateShouldCommitRef.current = false;
-      void generateFromImage({ recordHistory: shouldCommit, automatic: true });
+      void generateFromImage(() => cancelled);
     }, 420);
-    return () => window.clearTimeout(timer);
-  }, [pendingFile, convertWidth, maxColors, generationStyle, backgroundMode, tolerance, paletteMode]);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      setIsGenerating(false);
+    };
+  }, [imageRequest, convertWidth, maxColors, generationStyle, backgroundMode, tolerance, paletteMode]);
+
+  function endAdjustment() {
+    if (!adjustmentSessionRef.current) return;
+    adjustmentSessionRef.current = null;
+    setAdjustments(defaultAdjustments);
+  }
 
   function commitHistory() {
+    endAdjustment();
     setPast((items) => [...items.slice(-39), project]);
     setFuture([]);
   }
@@ -783,40 +899,106 @@ export default function App() {
     setProject({ ...next, updatedAt: new Date().toISOString() });
   }
 
-  function selectColor(colorId: string, options: { updateRecent?: boolean } = {}) {
+  const selectColor = React.useCallback((colorId: string, options: { updateRecent?: boolean } = {}) => {
     setSelectedColorId(colorId);
+    setHighlightedColorId(null);
+    setDrawer(null);
     if (options.updateRecent === false) return;
     setRecentColorIds((current) => [colorId, ...current.filter((id) => id !== colorId)].slice(0, 7));
-  }
+  }, []);
 
-  function activateTool(nextTool: ToolId) {
-    const closingTextOptions = nextTool === 'text' && tool === 'text' && showTextOptions;
+  const swatches = useMemo(() => visiblePalette.map((color) => (
+    <button key={color.id} className="swatch" aria-pressed={selectedColorId === color.id}
+      title={color.name} onClick={() => selectColor(color.id)}>
+      <span className="color-bead" style={{ backgroundColor: color.hex }} />
+      <small>{color.primaryCode}</small>
+    </button>
+  )), [visiblePalette, selectedColorId, selectColor]);
+
+  function activateTool(nextTool: ToolId, shortcut = false) {
+    setMenu(null);
+    setFloatingHelp(null);
     setTool(nextTool);
-    setShowPencilOptions(nextTool === 'pencil');
-    setShowEraserOptions(nextTool === 'eraser');
-    setShowRemoveOptions(nextTool === 'remove');
-    setShowMoveOptions(nextTool === 'move');
-    setShowMirrorOptions(nextTool === 'mirror');
-    setShowShapeOptions(nextTool === 'shape');
-    setShowTextOptions(nextTool === 'text' && !closingTextOptions);
-    setShowClipboardOptions(nextTool === 'copy' || nextTool === 'paste');
-    setShowPanOptions(nextTool === 'pan');
+    const configure = nextTool === 'shape' || nextTool === 'text';
+    setOptionsOpen(hasOptions(nextTool) && (nextTool === tool ? !optionsOpen : configure || !shortcut));
+    setDrawer(null);
   }
 
   useEffect(() => {
+    const active = document.querySelector(guiding ? '.guide-list [aria-pressed="true"]' : '.tool-button.active');
+    if (!active?.parentElement) return;
+    const observer = new ResizeObserver(() => active.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
+    observer.observe(active.parentElement);
+    return () => observer.disconnect();
+  }, [tool, guideId]);
+
+  function focusPalette() {
+    setMenu(null);
+    setRightTab('palette');
+    setOptionsOpen(false);
+    setHighlightedColorId(null);
+    if (window.matchMedia('(max-width: 980px)').matches) setDrawer('panels');
+    else setHideRight(false);
+    requestAnimationFrame(() => {
+      searchRef.current?.focus({ preventScroll: true });
+      searchRef.current?.select();
+    });
+  }
+
+  useEffect(() => {
+    function dismiss(event: PointerEvent) {
+      if (event.target instanceof Element && !event.target.closest('.tool-rail')) {
+        setOptionsOpen(false);
+        setFloatingHelp(null);
+      }
+    }
+    if (!optionsOpen) return;
+    window.addEventListener('pointerdown', dismiss);
+    return () => window.removeEventListener('pointerdown', dismiss);
+  }, [optionsOpen]);
+
+  useEffect(() => {
     function onToolKeyDown(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.isComposing || event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      if (document.querySelector('.three-preview-modal')) return;
+      if (event.key === 'Escape') {
+        if (menu) {
+          setMenu(null);
+          document.querySelector<HTMLButtonElement>('.command > button[aria-expanded="true"]')?.focus();
+          return;
+        }
+        setHighlightedColorId(null);
+        setGuide(null);
+        setDrawer(null);
+        setOptionsOpen(false);
+        setFloatingHelp(null);
+        return;
+      }
+      if (guiding || menu) return;
+      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
       const target = event.target;
       if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"]'))) return;
 
+      if ((event.key === '[' || event.key === ']') && (tool === 'eraser' || tool === 'text')) {
+        event.preventDefault();
+        const delta = event.key === '[' ? -1 : 1;
+        if (tool === 'eraser') setEraserSize((n) => clampInteger(n + delta, 0, 9));
+        else setTextToolSize((n) => clampInteger(n + delta, 5, 72));
+        return;
+      }
+      if (event.repeat) return;
+      if (event.key === '/') {
+        event.preventDefault();
+        focusPalette();
+        return;
+      }
       const nextTool = tools.find((item) => item.shortcut.toLowerCase() === event.key.toLowerCase());
       if (!nextTool) return;
       event.preventDefault();
-      if (nextTool.id !== tool) activateTool(nextTool.id);
+      activateTool(nextTool.id, true);
     }
     window.addEventListener('keydown', onToolKeyDown);
     return () => window.removeEventListener('keydown', onToolKeyDown);
-  }, [tool, showTextOptions]);
+  }, [tool, guiding, optionsOpen, menu]);
 
   function updateCells(cells: Array<string | null>) {
     updateProject(withCells(project, cells));
@@ -837,35 +1019,34 @@ export default function App() {
   }
 
   function resetAdjustments() {
+    if (editBlock) return;
     const session = adjustmentSessionRef.current;
-    if (session.layerId === activeLayer.id && session.baseCells.length === activeLayer.cells.length) {
-      updateProject(withLayers(project, layers.map((layer) => (layer.id === activeLayer.id ? { ...layer, cells: session.baseCells.slice() } : layer))));
-    }
-    setAdjustments(defaultAdjustments);
-    adjustmentSessionRef.current = { layerId: null, baseCells: [] };
+    if (session && session.baseCells !== activeLayer.cells) {
+      commitHistory();
+      updateCells(session.baseCells);
+    } else endAdjustment();
   }
 
   function updateAdjustment(key: keyof AdjustmentSettings, value: number) {
-    if (activeLayer.locked) {
-      setNotice(text.adjustmentLocked);
-      return;
-    }
+    if (editBlock) return;
     const nextAdjustments = { ...adjustments, [key]: value };
-    if (adjustmentSessionRef.current.layerId !== activeLayer.id) {
-      adjustmentSessionRef.current = { layerId: activeLayer.id, baseCells: activeLayer.cells.slice() };
-      commitHistory();
+    const session = adjustmentSessionRef.current;
+    const baseCells = session?.baseCells ?? activeLayer.cells;
+    const cells = adjustLayerCells(baseCells, nextAdjustments, activePalette);
+    const changed = cells.some((color, i) => color !== activeLayer.cells[i]);
+    let result = activeLayer.cells;
+    if (changed) {
+      if (baseCells === activeLayer.cells) commitHistory();
+      result = cells.every((color, i) => color === baseCells[i]) ? baseCells : cells;
+      if (result === baseCells) setPast((items) => items.slice(0, -1));
+      updateCells(result);
     }
-    const baseCells = adjustmentSessionRef.current.baseCells.length > 0 ? adjustmentSessionRef.current.baseCells : activeLayer.cells;
-    const adjustedCells = adjustLayerCells(baseCells, nextAdjustments, activePalette);
+    adjustmentSessionRef.current = { baseCells, result };
     setAdjustments(nextAdjustments);
-    updateProject(withLayers(project, layers.map((layer) => (layer.id === activeLayer.id ? { ...layer, cells: adjustedCells } : layer))));
   }
 
   function applyColorCleanup() {
-    if (activeLayer.locked) {
-      setNotice(text.adjustmentLocked);
-      return;
-    }
+    if (editBlock) return;
     const { cells, changed } = mergeCloseLayerColors(activeLayer.cells, activePalette, colorCleanupStrength);
     if (changed > 0) {
       commitHistory();
@@ -875,10 +1056,7 @@ export default function App() {
   }
 
   function applyLayerColorLimit() {
-    if (activeLayer.locked) {
-      setNotice(text.adjustmentLocked);
-      return;
-    }
+    if (editBlock) return;
     const { cells, changed } = limitLayerColors(activeLayer.cells, activePalette, layerColorLimit);
     if (changed > 0) {
       commitHistory();
@@ -888,10 +1066,7 @@ export default function App() {
   }
 
   function applyLayerEffect(effect: LayerEffect, label: string) {
-    if (activeLayer.locked) {
-      setNotice(text.adjustmentLocked);
-      return;
-    }
+    if (editBlock) return;
     const { cells, changed } = applyEffectToLayer(activeLayer.cells, activePalette, effect);
     if (changed > 0) {
       commitHistory();
@@ -924,6 +1099,8 @@ export default function App() {
   function undo() {
     const previous = past[past.length - 1];
     if (!previous) return;
+    setNotice('');
+    endAdjustment();
     setPast((items) => items.slice(0, -1));
     setFuture((items) => [...items, project]);
     updateProject(previous);
@@ -932,6 +1109,8 @@ export default function App() {
   function redo() {
     const next = future[future.length - 1];
     if (!next) return;
+    setNotice('');
+    endAdjustment();
     setFuture((items) => items.slice(0, -1));
     setPast((items) => [...items, project]);
     updateProject(next);
@@ -939,61 +1118,67 @@ export default function App() {
 
   useEffect(() => {
     function onHistoryKeyDown(event: KeyboardEvent) {
+      if (document.querySelector('.three-preview-modal')) return;
       if (event.defaultPrevented || event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) return;
       const target = event.target;
       if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"]'))) return;
 
       const key = event.key.toLowerCase();
-      if (key === 'z') {
+      if (key === 's' && !event.shiftKey) {
+        event.preventDefault();
+        if (!event.repeat) exportEditRecord();
+      } else if (!menu && !guiding && key === 'z') {
         event.preventDefault();
         if (event.shiftKey) redo();
         else undo();
-      } else if (key === 'y' && event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      } else if (!menu && !guiding && key === 'y' && event.ctrlKey && !event.metaKey && !event.shiftKey) {
         event.preventDefault();
         redo();
       }
     }
     window.addEventListener('keydown', onHistoryKeyDown);
     return () => window.removeEventListener('keydown', onHistoryKeyDown);
-  }, [project, past, future]);
+  }, [project, past, future, guiding, menu, language]);
+
+  function clearImageSources() {
+    setImageRequest(null);
+    setSourceCells(null);
+    setReferenceFile(null);
+    setReferenceVisible(false);
+    resetReferenceTransform();
+    setCopySelectionIndices([]);
+  }
 
   function startBlank(width = 52, height = 52) {
-    soloVisibilitySnapshotRef.current = null;
+    setDrawer(null);
     commitHistory();
     setProject(createProject(width, height));
     setClipboardPattern(null);
-    setCopySelectionIndices([]);
-    resetAdjustments();
+    setAdjustments(defaultAdjustments);
     resetImportSettings();
     setSelectedColorId(defaultColorId);
     setRecentColorIds(defaultRecentColorIds);
     setPaletteGroup('all');
-    setPendingFile(null);
-    setPendingImageUrl((current) => {
-      if (current) URL.revokeObjectURL(current);
-      return null;
-    });
-    setReferenceFile(null);
-    setReferenceImageUrl((current) => {
-      if (current) URL.revokeObjectURL(current);
-      return null;
-    });
-    setReferenceVisible(false);
-    resetReferenceTransform();
-    setNotice(language === 'zh' ? `已创建 ${width} * ${height} 空白画布。` : `Blank ${width} x ${height} canvas created.`);
+    setQuery('');
+    clearImageSources();
+    setNotice(language === 'zh' ? `已创建 ${width} × ${height} 空白画布。` : `Blank ${width} x ${height} canvas created.`);
   }
 
   function clearCanvas() {
-    if (activeLayer.locked) return;
+    setDrawer(null);
+    if (editBlock) return;
     if (activeLayer.cells.every((cell) => cell === null)) return;
     commitHistory();
     updateProject(withCells(project, Array.from({ length: project.width * project.height }, () => null)));
-    setNotice(language === 'zh' ? '画布已清空。' : 'Canvas cleared.');
+    setNotice(language === 'zh' ? '已清空当前层。' : 'Current layer cleared.');
   }
 
   function resizeCanvas() {
+    setMenu(null);
     const width = clampInteger(canvasWidth, 8, 180);
     const height = clampInteger(canvasHeight, 8, 180);
+    setCanvasWidth(width);
+    setCanvasHeight(height);
     if (width === project.width && height === project.height) return;
 
     commitHistory();
@@ -1008,7 +1193,7 @@ export default function App() {
       layers: nextLayers,
       cells: composeVisibleCells(nextLayers, width, height),
     });
-    setNotice(language === 'zh' ? `画布已调整为 ${width} * ${height}。` : `Canvas resized to ${width} x ${height}.`);
+    setNotice(language === 'zh' ? `画布已调整为 ${width} × ${height}。` : `Canvas resized to ${width} x ${height}.`);
   }
 
   function applyPreset(value: string) {
@@ -1023,19 +1208,21 @@ export default function App() {
       setNotice(language === 'zh' ? '请使用 PNG、JPG、JPEG 或 WebP 图片。' : 'Use a PNG, JPG, JPEG, or WebP image.');
       return;
     }
-    setPendingFile(file);
-    setPendingImageUrl((current) => {
-      if (current) URL.revokeObjectURL(current);
-      return URL.createObjectURL(file);
-    });
-    setReferenceFile(file);
-    setReferenceImageUrl((current) => {
-      if (current) URL.revokeObjectURL(current);
-      return URL.createObjectURL(file);
-    });
+    if (!requestImage(file)) return;
+    setReferenceFile(null);
     resetReferenceTransform();
-    autoGenerateShouldCommitRef.current = true;
-    setNotice(language === 'zh' ? `正在生成 ${file.name}...` : `Generating ${file.name}...`);
+  }
+
+  function requestImage(file: File) {
+    if (editBlock) {
+      setNotice(editBlock);
+      return false;
+    }
+    setDrawer(null);
+    setImageRequest({ file, layerId: activeLayer.id });
+    setSourceCells(activeLayer.cells);
+    setNotice('');
+    return true;
   }
 
   function handleReferenceImageFile(file: File) {
@@ -1044,29 +1231,25 @@ export default function App() {
       return;
     }
     setReferenceFile(file);
-    setReferenceImageUrl((current) => {
-      if (current) URL.revokeObjectURL(current);
-      return URL.createObjectURL(file);
-    });
     resetReferenceTransform();
     setReferenceVisible(true);
+    setDrawer(null);
     setNotice(language === 'zh' ? `${file.name} 已设为参考图。` : `${file.name} set as reference image.`);
   }
 
-  async function generateFromImage(options: { recordHistory?: boolean; automatic?: boolean } = {}) {
+  async function generateFromImage(cancelled: () => boolean) {
     if (!pendingFile) return;
-    if (activeLayer.locked) {
-      setNotice(text.lockedCanvasHint);
-      return;
+    // Edits made during the debounce or image decode take precedence.
+    function changed() {
+      if (latestProject.current === project) return false;
+      setSourceCells(null);
+      setNotice(language === 'zh' ? '画布已有新改动，已取消生成。' : 'Canvas edited. Generation cancelled.');
+      return true;
     }
-    const requestId = generationRequestRef.current + 1;
-    generationRequestRef.current = requestId;
-    const targetLayerId = activeLayer.id;
-    const sourceProject = project;
-    const sourceLayers = layers;
-    setIsGenerating(true);
-    setNotice(language === 'zh' ? '正在本地更新拼豆图案...' : 'Updating bead pattern locally...');
     try {
+      const { imageFileToBeads } = await import('./imageToBeads.js');
+      if (cancelled()) return;
+      if (changed()) return;
       const result = await imageFileToBeads(pendingFile, {
         width: convertWidth,
         maxColors,
@@ -1077,41 +1260,29 @@ export default function App() {
         tolerance,
         speckleReduction: defaultImportSettings.speckleReduction,
       });
-      if (requestId !== generationRequestRef.current) return;
-      if (options.recordHistory) commitHistory();
-      const nextWidth = Math.max(sourceProject.width, result.width);
-      const nextHeight = Math.max(sourceProject.height, result.height);
-      const nextLayers = sourceLayers.map((layer) => {
-        if (layer.id === targetLayerId) {
-          return {
-            ...layer,
-            cells: resizeCells(result.cells, result.width, result.height, nextWidth, nextHeight),
-          };
-        }
-        return {
-          ...layer,
-          cells: resizeCells(layer.cells, sourceProject.width, sourceProject.height, nextWidth, nextHeight),
-        };
-      });
+      if (cancelled() || changed()) return;
+      commitHistory();
+      const nextWidth = Math.max(project.width, result.width);
+      const nextHeight = Math.max(project.height, result.height);
+      const cells = resizeCells(result.cells, result.width, result.height, nextWidth, nextHeight);
+      setSourceCells(cells);
+      const nextLayers = layers.map((layer) => layer.id === activeLayer.id
+        ? { ...layer, cells }
+        : { ...layer, cells: resizeCells(layer.cells, project.width, project.height, nextWidth, nextHeight) });
       const nextProject = {
-        ...sourceProject,
+        ...project,
         width: nextWidth,
         height: nextHeight,
-        activeLayerId: targetLayerId,
         layers: nextLayers,
         cells: composeVisibleCells(nextLayers, nextWidth, nextHeight),
       };
       updateProject(nextProject);
-      setNotice(
-        language === 'zh'
-          ? `${result.colorsUsed} 色 - ${result.totalBeads} 颗 - 可编辑图案已生成。`
-          : `${result.colorsUsed} colors - ${result.totalBeads} beads - editable pattern ready.`,
-      );
+      setNotice('');
     } catch (error) {
-      if (requestId !== generationRequestRef.current) return;
+      if (cancelled()) return;
       setNotice(error instanceof Error ? error.message : 'Could not generate this image.');
     } finally {
-      if (requestId === generationRequestRef.current) setIsGenerating(false);
+      if (!cancelled()) setIsGenerating(false);
     }
   }
 
@@ -1123,21 +1294,24 @@ export default function App() {
     } catch {
       throw new Error(text.unreadableRecord);
     }
-    if (!imported.width || !imported.height || !Array.isArray(imported.cells)) {
+    try {
+      imported = normalizeProject(imported);
+    } catch {
       throw new Error(text.invalidRecord);
     }
-    soloVisibilitySnapshotRef.current = null;
+    if (project !== latestProject.current) {
+      setNotice(language === 'zh' ? '画布已有新改动，请重新打开工程。' : 'Canvas edited. Open the project again.');
+      return;
+    }
     commitHistory();
-    setProject(normalizeProject(imported));
-    setPendingFile(null);
-    setPendingImageUrl((current) => {
-      if (current) URL.revokeObjectURL(current);
-      return null;
-    });
+    setDrawer(null);
+    setProject(imported);
+    clearImageSources();
     setNotice(text.recordImported);
   }
 
   function exportUsageList() {
+    setMenu(null);
     downloadUsageWorkbook(project);
     setNotice(text.usageExported);
   }
@@ -1182,15 +1356,17 @@ export default function App() {
     const suffix = language === 'zh' ? '复制' : 'copy ';
     const existingNames = new Set(layers.map((layer, index) => layerDisplayName(layer, index)));
     for (let index = 1; index < 1000; index += 1) {
-      const candidate = language === 'zh' ? `${baseName}-${suffix}${index}` : `${baseName}-${suffix}${index}`;
+      const candidate = `${baseName}-${suffix}${index}`;
       if (!existingNames.has(candidate)) return candidate;
     }
-    return language === 'zh' ? `${baseName}-${suffix}${Date.now()}` : `${baseName}-${suffix}${Date.now()}`;
+    return `${baseName}-${suffix}${Date.now()}`;
   }
 
   function updateLayer(layerId: string, changes: Partial<BeadProject['layers'][number]>) {
     commitHistory();
-    updateProject(withLayers(project, layers.map((layer) => (layer.id === layerId ? { ...layer, ...changes } : layer))));
+    const next = withLayers(project, layers.map((layer) => (layer.id === layerId ? { ...layer, ...changes } : layer)));
+    if (changes.visible !== undefined) next.settings = { ...next.settings, showActiveLayerOnly: false };
+    updateProject(next);
   }
 
   function updateUsageLayerSelection(includedLayerIds: Set<string>) {
@@ -1215,33 +1391,9 @@ export default function App() {
   }
 
   function toggleActiveLayerOnly() {
-    const shouldEnable = !project.settings.showActiveLayerOnly;
-    if (shouldEnable) {
-      soloVisibilitySnapshotRef.current = Object.fromEntries(layers.map((layer) => [layer.id, layer.visible]));
-      const soloLayers = layers.map((layer) => ({
-        ...layer,
-        visible: layer.id === activeLayer.id,
-      }));
-      updateProject({
-        ...project,
-        settings: { ...project.settings, showActiveLayerOnly: true },
-        layers: soloLayers,
-        cells: composeVisibleCells(soloLayers, project.width, project.height),
-      });
-      return;
-    }
-
-    const snapshot = soloVisibilitySnapshotRef.current;
-    soloVisibilitySnapshotRef.current = null;
-    const restoredLayers = layers.map((layer) => ({
-      ...layer,
-      visible: snapshot?.[layer.id] ?? layer.visible,
-    }));
     updateProject({
       ...project,
-      settings: { ...project.settings, showActiveLayerOnly: false },
-      layers: restoredLayers,
-      cells: composeVisibleCells(restoredLayers, project.width, project.height),
+      settings: { ...project.settings, showActiveLayerOnly: !project.settings.showActiveLayerOnly },
     });
   }
 
@@ -1278,20 +1430,7 @@ export default function App() {
   }
 
   function selectLayer(layerId: string) {
-    if (!project.settings.showActiveLayerOnly) {
-      updateProject({ ...project, activeLayerId: layerId });
-      return;
-    }
-    const soloLayers = layers.map((layer) => ({
-      ...layer,
-      visible: layer.id === layerId,
-    }));
-    updateProject({
-      ...project,
-      activeLayerId: layerId,
-      layers: soloLayers,
-      cells: composeVisibleCells(soloLayers, project.width, project.height),
-    });
+    if (layerId !== activeLayer.id) updateProject({ ...project, activeLayerId: layerId });
   }
 
   function setBeadsPerPack(value: number) {
@@ -1304,29 +1443,23 @@ export default function App() {
     });
   }
 
-
   function stepBeadsPerPack(direction: -1 | 1) {
     const current = project.settings.beadsPerPack;
     const step = 500;
-    const next =
-      direction > 0
-        ? current % step === 0
-          ? current + step
-          : Math.ceil(current / step) * step
-        : current % step === 0
-          ? current - step
-          : Math.floor(current / step) * step;
-    setBeadsPerPack(Math.max(step, next));
+    const next = direction > 0 ? Math.floor(current / step) + 1 : Math.ceil(current / step) - 1;
+    setBeadsPerPack(next * step);
   }
 
-  const layers = project.layers?.length ? project.layers : createProject(project.width, project.height).layers;
-  const activeLayer = layers.find((layer) => layer.id === project.activeLayerId) ?? layers[0];
   const countedLayers = layers.filter((layer) => layer.includeInUsage);
   useEffect(() => {
     setCopySelectionIndices([]);
-    setAdjustments(defaultAdjustments);
-    adjustmentSessionRef.current = { layerId: null, baseCells: [] };
   }, [activeLayer.id, project.width, project.height]);
+
+  // A new layer or an external edit ends the previous slider adjustment.
+  React.useLayoutEffect(() => {
+    const session = adjustmentSessionRef.current;
+    if (session && session.result !== activeLayer.cells) endAdjustment();
+  }, [activeLayer.cells]);
   const displayProject = useMemo(() => {
     if (!project.settings.showActiveLayerOnly) {
       return project;
@@ -1338,9 +1471,110 @@ export default function App() {
     return {
       ...project,
       layers: displayLayers,
-      cells: composeVisibleCells(displayLayers, project.width, project.height),
+      cells: activeLayer.cells,
     };
   }, [activeLayer.id, layers, project]);
+  const canvasColors = useMemo(() => summarizeProjectUsage(displayProject), [displayProject.cells]);
+  const activeIndex = canvasColors.findIndex(({ color }) => color.id === guideId);
+  const activeColor = canvasColors[activeIndex];
+  const rows = useMemo(() => guideId ? guideRows(displayProject, guideId) : [], [displayProject.cells, guideId]);
+  const rowIndex = rows.findIndex((item) => item.row === guide?.row);
+  const line = rows[rowIndex];
+  const placedCount = canvasColors.reduce((sum, { color, count }) => sum + (placed.includes(color.id) ? count : 0), 0);
+  const visibleCount = canvasColors.reduce((sum, row) => sum + row.count, 0);
+  const finished = placed.length === canvasColors.length;
+  const dimensions = `${project.width} × ${project.height}`;
+  const beadStatus = text.layerBeadCount(guiding ? visibleCount : totalBeads);
+  const colorStatus = text.colorCount(guiding ? canvasColors.length : usage.length);
+
+  // Keep assembly separate from the drawing, its undo stack and its exported JSON.
+  useEffect(() => { setGuide(null); }, [displayProject.cells]);
+
+  function startGuide() {
+    if (!canvasColors.length || isGenerating) return;
+    setMenu(null);
+    setOptionsOpen(false);
+    const saved = restoreGuide(displayProject, unsavedGuide.current ?? readPreference(guideKey));
+    const done = saved?.placed ?? [];
+    const next = canvasColors.find(({ color }) => !done.includes(color.id));
+    const resume = saved?.current && getColor(saved.current) && !(next && done.includes(saved.current));
+    const current = resume ? saved.current : (next ?? canvasColors[0]).color.id;
+    setGuide({ current, placed: done, row: resume && next ? saved.row : null });
+    setPreviousGuide(null);
+    setShowAll(!next);
+    setDrawer(null);
+    setHighlightedColorId(null);
+    setNotice('');
+  }
+
+  function updateGuide(next: GuideProgress, overview = false) {
+    setShowAll(overview);
+    if (guide && next.current === guide.current && next.row === guide.row && next.placed === guide.placed) return;
+    setGuide(next);
+    const raw = encodeGuide(displayProject, next);
+    try {
+      localStorage.setItem(guideKey, raw);
+      unsavedGuide.current = null;
+    } catch {
+      if (!unsavedGuide.current) setNotice(text.guideNotSaved);
+      unsavedGuide.current = raw;
+    }
+  }
+
+  function pickGuideColor(id: string, clickedRow?: number) {
+    if (!guide || !getColor(id)) return;
+    const row = line ? clickedRow ?? (id === guideId ? line.row : guideRows(displayProject, id)[0].row) : null;
+    updateGuide({ ...guide, current: id, row });
+  }
+
+  function togglePlaced() {
+    if (!guide) return;
+    setPreviousGuide({ progress: guide, overview: showAll });
+    const id = guide.current;
+    if (placed.includes(id)) {
+      updateGuide({ ...guide, placed: placed.filter((item) => item !== id) });
+      return;
+    }
+    const done = [...placed, id];
+    const next = canvasColors.find(({ color }, i) => i > activeIndex && !done.includes(color.id))
+      ?? canvasColors.find(({ color }) => !done.includes(color.id));
+    const current = next?.color.id ?? id;
+    const row = next && line ? guideRows(displayProject, current)[0].row : null;
+    updateGuide({ current, placed: done, row }, !next);
+  }
+
+  function undoMark() {
+    if (!previousGuide) return;
+    updateGuide(previousGuide.progress, previousGuide.overview);
+    setPreviousGuide(null);
+  }
+
+  function stepRow(delta: number) {
+    if (!guide) return;
+    const target = rows[rowIndex < 0 ? 0 : rowIndex + delta];
+    if (target) updateGuide({ ...guide, row: target.row });
+  }
+
+  useEffect(() => {
+    if (!guide || menu) return;
+    function navigate(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return;
+      const key = event.key;
+      if (event.ctrlKey || event.metaKey) {
+        if (key.toLowerCase() !== 'z') return;
+        undoMark();
+      } else if (key === 'ArrowLeft' || key === 'ArrowRight') {
+        const n = canvasColors.length;
+        pickGuideColor(canvasColors[(activeIndex + (key === 'ArrowLeft' ? -1 : 1) + n) % n].color.id);
+      } else if (key === 'ArrowUp' || key === 'ArrowDown') {
+        stepRow(key === 'ArrowUp' ? -1 : 1);
+      } else return;
+      event.preventDefault();
+    }
+    window.addEventListener('keydown', navigate);
+    return () => window.removeEventListener('keydown', navigate);
+  }, [guide, previousGuide, showAll, canvasColors, language, menu]);
+
   const shapeLabel = {
     line: text.shapeLine,
     rectangle: text.shapeRectangle,
@@ -1373,17 +1607,72 @@ export default function App() {
     } else {
       downloadPrintPng(project, exportOptions);
     }
-    setShowPrintExportPanel(false);
+    setMenu(null);
   }
 
+  const menus = {
+    menu,
+    closeLabel: text.close,
+    onToggle(next: Menu | null) {
+      setDrawer(null);
+      setOptionsOpen(false);
+      setHighlightedColorId(null);
+      if (next === 'board' || next === 'view') {
+        setCanvasWidth(project.width);
+        setCanvasHeight(project.height);
+      }
+      setMenu(next);
+    },
+  };
+  const boardEditor = (
+    <form className="topbar-params" onSubmit={(event) => { event.preventDefault(); resizeCanvas(); }}>
+      <span className="topbar-control-label">{text.board}</span>
+      <div className="topbar-dimension-group">
+        <input aria-label={language === 'zh' ? '画布宽度' : 'Canvas width'} type="number" min={8} max={180} value={canvasWidth || ''} required onChange={(event) => setCanvasWidth(Number(event.target.value))} />
+        <span className="size-times">×</span>
+        <input aria-label={language === 'zh' ? '画布高度' : 'Canvas height'} type="number" min={8} max={180} value={canvasHeight || ''} required onChange={(event) => setCanvasHeight(Number(event.target.value))} />
+      </div>
+      <select className="canvas-preset-select" aria-label={text.commonSizes} value={selectedSizePreset || ''} onChange={(event) => applyPreset(event.target.value)}>
+        <option value="" disabled hidden>{text.commonSizes}</option>
+        {sizePresets.map((preset) => (
+          <option key={preset.label} value={preset.label}>{preset.label}</option>
+        ))}
+      </select>
+      <button className="primary" type="submit">{text.apply}</button>
+    </form>
+  );
+  const shapeToggle = (
+    <div className="segments view-shape-toggle" role="group" aria-label={text.beadShape}>
+      {(['bead', 'pixel'] as const).map((mode) => (
+        <button key={mode} aria-pressed={project.settings.beadDisplayMode === mode}
+          onClick={() => updateProject({ ...project, settings: { ...project.settings, beadDisplayMode: mode } })}>
+          <i className={mode} />{mode === 'bead' ? text.roundBeads : text.squareBeads}
+        </button>
+      ))}
+    </div>
+  );
+  const usageExport = (
+    <button className="usage-export" title={text.exportUsageTitle} onClick={exportUsageList}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.5M4 12h.5M4 18h.5" /></svg>
+      {text.exportUsageFull} Excel
+    </button>
+  );
+
   return (
+    <>
     <main
-      className="app-shell"
+      className={guiding ? 'app-shell guiding' : 'app-shell'}
+      data-drawer={drawer}
+      data-hide-left={hideLeft || undefined}
+      data-hide-right={hideRight || undefined}
       onDragOver={(event) => event.preventDefault()}
       onDrop={(event) => {
         event.preventDefault();
+        if (guiding || menu || document.querySelector('.three-preview-modal')) return;
         const file = [...event.dataTransfer.files].find((item) => item.type.startsWith('image/'));
-        if (file) handleImageFile(file);
+        if (!file) return;
+        if (event.target instanceof Element && event.target.closest('.reference-card')) handleReferenceImageFile(file);
+        else handleImageFile(file);
       }}
     >
       <input
@@ -1422,130 +1711,95 @@ export default function App() {
 
       <header className="topbar">
         <div className="brand-lockup" aria-label="Perler Beads Generator">
-          <span className="logo-mark" aria-hidden="true">
-            <span />
-            <span />
-            <span />
-            <span />
-          </span>
+          <BeadFlower />
           <div>
             <strong>{text.appName}</strong>
-            <small>
-              {text.status(project.width, project.height, totalBeads, usage.length)}
-            </small>
+            <small title={`${dimensions} · ${beadStatus} · ${colorStatus}`}>{beadStatus}<span> · {colorStatus}</span></small>
           </div>
         </div>
 
+        {guiding && <button className="exit-guide" autoFocus onClick={() => setGuide(null)}><CloseIcon />{text.backToEdit}</button>}
         <div className="topbar-workspace">
-          <div className="topbar-params canvas-params" aria-label="Canvas controls">
-            <span className="topbar-control-label">{text.board}</span>
-            <div className="topbar-dimension-group">
-              <input aria-label="Canvas width" type="number" min={8} max={180} value={canvasWidth} onChange={(event) => setCanvasWidth(Number(event.target.value))} />
-              <span className="size-times">×</span>
-              <input aria-label="Canvas height" type="number" min={8} max={180} value={canvasHeight} onChange={(event) => setCanvasHeight(Number(event.target.value))} />
-            </div>
-            <select className="canvas-preset-select" aria-label="Canvas preset" value={selectedSizePreset || ''} onChange={(event) => applyPreset(event.target.value)}>
-              <option value="" disabled hidden>{text.commonSizes}</option>
-              {sizePresets.map((preset) => (
-                <option key={preset.label} value={preset.label}>{preset.label}</option>
-              ))}
-            </select>
-            <button className="canvas-apply-button" onClick={resizeCanvas}>{text.apply}</button>
-          </div>
-
-          <div className="topbar-command-zone">
-            <div className="topbar-actions export-actions">
-              <div className="print-export-menu">
-                <button
-                  className="export-action-button primary-action print-export-button"
-                  title={`${text.exportPatternTitle} PNG`}
-                  aria-expanded={showPrintExportPanel}
-                  onClick={() => setShowPrintExportPanel((value) => !value)}
-                >
-                  <ExportIcon />
-                  <span>{text.exportPatternFull}</span>
-                </button>
-                {showPrintExportPanel && (
-                  <div className="print-export-popover">
-                    <div className="print-export-popover-header">
-                      <strong>{text.printExportSettings}</strong>
-                      <button
-                        className="print-export-close"
-                        type="button"
-                        aria-label={text.close}
-                        title={text.close}
-                        onClick={() => setShowPrintExportPanel(false)}
-                      >
-                        <CloseIcon />
-                      </button>
-                    </div>
-                    <label className="export-text-field">
-                      <span>{text.exportFormat}</span>
-                      <select
-                        className="export-format-select"
-                        value={printExportOptions.format ?? 'png'}
-                        onChange={(event) => setPrintExportOptions((current) => ({ ...current, format: event.target.value as 'png' | 'pdf' }))}
-                      >
-                        <option value="png">PNG</option>
-                        <option value="pdf">PDF</option>
-                      </select>
-                    </label>
-                    <label className="export-text-field">
-                      <span>{text.exportBounds}</span>
-                      <select
-                        className="export-format-select"
-                        value={printExportOptions.exportBounds ?? 'pattern'}
-                        onChange={(event) => setPrintExportOptions((current) => ({ ...current, exportBounds: event.target.value as 'pattern' | 'canvas' }))}
-                      >
-                        <option value="pattern">{text.exportPatternBounds}</option>
-                        <option value="canvas">{text.exportCanvasBounds}</option>
-                      </select>
-                    </label>
-                    <label className="export-text-field">
-                      <span>{text.projectNickname}</span>
-                      <input
-                        value={printExportOptions.projectName ?? ''}
-                        placeholder={defaultPrintNickname}
-                        onChange={(event) => setPrintExportOptions((current) => ({ ...current, projectName: event.target.value }))}
-                      />
-                    </label>
-                    <label className="export-text-field">
-                      <span>{text.authorNickname}</span>
-                      <input
-                        value={printExportOptions.authorName ?? ''}
-                        placeholder={text.optional}
-                        onChange={(event) => setPrintExportOptions((current) => ({ ...current, authorName: event.target.value }))}
-                      />
-                    </label>
-                    <label className="switch-row">
-                      <span>{text.showColorCodes}</span>
-                      <input
-                        type="checkbox"
-                        checked={printExportOptions.showColorCodes}
-                        onChange={(event) => setPrintExportOptions((current) => ({ ...current, showColorCodes: event.target.checked }))}
-                      />
-                    </label>
-                    <label className="switch-row">
-                      <span>{text.showGuideLines}</span>
-                      <input
-                        type="checkbox"
-                        checked={printExportOptions.showGuideLines}
-                        onChange={(event) => setPrintExportOptions((current) => ({ ...current, showGuideLines: event.target.checked }))}
-                      />
-                    </label>
-                    <button className="export-submit-button" onClick={exportPrintPattern}>
-                      {text.exportNow} {(printExportOptions.format ?? 'png').toUpperCase()}
-                    </button>
-                  </div>
-                )}
-              </div>
-              <button className="export-action-button" title={text.exportUsageTitle} onClick={exportUsageList}>{text.exportUsageFull}</button>
-              <button className="export-action-button" title={text.exportRecordTitle} onClick={exportEditRecord}>{text.exportRecordFull}</button>
-              <button className="export-action-button" title={text.importRecordTitle} onClick={() => jsonInputRef.current?.click()}>{text.importRecordFull}</button>
-            </div>
-          </div>
+          <button className="file-action" title={text.importRecordTitle} aria-label={text.importRecordFull}
+            onClick={() => jsonInputRef.current?.click()}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10V8a2 2 0 0 0-2-2h-7L9 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h15l3-10H7l-3 9" /></svg>
+            <span>{text.importRecordFull}</span>
+          </button>
+          <button className="file-action" aria-label={text.exportRecordFull} title={`${text.exportRecordTitle} (Ctrl+S / ⌘S)`}
+            aria-keyshortcuts="Control+S Meta+S" onClick={exportEditRecord}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM8 3v6h7V3M7 21v-7h10v7" /></svg>
+            <span>{text.exportRecordFull}</span>
+          </button>
+          <ToolbarMenu {...menus} id="board" label={text.board} trigger={<>{text.board}<b>{dimensions}</b></>}>
+            {boardEditor}
+          </ToolbarMenu>
+          <span className="command-divider" />
+          <button className="guide-start" title={text.assemble} aria-label={text.assemble}
+            disabled={!canvasColors.length || isGenerating} onClick={startGuide}>
+            <GridIcon /><span>{text.assemble}</span><span>{text.guideShort}</span>
+          </button>
+          <ToolbarMenu {...menus} id="export" label={text.exportPatternTitle} trigger={<>
+            <ExportIcon /><span>{text.exportPatternFull}</span><span>{text.exportNow}</span></>}>
+            <label className="export-text-field">
+              <span>{text.exportFormat}</span>
+              <select
+                className="export-format-select"
+                value={printExportOptions.format ?? 'png'}
+                onChange={(event) => setPrintExportOptions((current) => ({ ...current, format: event.target.value as 'png' | 'pdf' }))}
+              >
+                <option value="png">PNG</option>
+                <option value="pdf">PDF</option>
+              </select>
+            </label>
+            <label className="export-text-field">
+              <span>{text.exportBounds}</span>
+              <select
+                className="export-format-select"
+                value={printExportOptions.exportBounds ?? 'pattern'}
+                onChange={(event) => setPrintExportOptions((current) => ({ ...current, exportBounds: event.target.value as 'pattern' | 'canvas' }))}
+              >
+                <option value="pattern">{text.exportPatternBounds}</option>
+                <option value="canvas">{text.exportCanvasBounds}</option>
+              </select>
+            </label>
+            <label className="export-text-field">
+              <span>{text.projectNickname}</span>
+              <input
+                value={printExportOptions.projectName ?? ''}
+                placeholder={defaultPrintNickname}
+                onChange={(event) => setPrintExportOptions((current) => ({ ...current, projectName: event.target.value }))}
+              />
+            </label>
+            <label className="export-text-field">
+              <span>{text.authorNickname}</span>
+              <input
+                value={printExportOptions.authorName ?? ''}
+                placeholder={text.optional}
+                onChange={(event) => setPrintExportOptions((current) => ({ ...current, authorName: event.target.value }))}
+              />
+            </label>
+            <label className="switch-row">
+              <span>{text.showColorCodes}</span>
+              <input
+                type="checkbox"
+                checked={printExportOptions.showColorCodes}
+                onChange={(event) => setPrintExportOptions((current) => ({ ...current, showColorCodes: event.target.checked }))}
+              />
+            </label>
+            <label className="switch-row">
+              <span>{text.showGuideLines}</span>
+              <input
+                type="checkbox"
+                checked={printExportOptions.showGuideLines}
+                onChange={(event) => setPrintExportOptions((current) => ({ ...current, showGuideLines: event.target.checked }))}
+              />
+            </label>
+            <button className="export-submit-button" onClick={exportPrintPattern}>
+              {text.exportNow} {(printExportOptions.format ?? 'png').toUpperCase()}
+            </button>
+            {usageExport}
+          </ToolbarMenu>
         </div>
-
         <div className="topbar-right">
           <a
             className="github-link"
@@ -1556,563 +1810,384 @@ export default function App() {
             title="GitHub"
           >
             <GitHubIcon />
-            <span>GitHub</span>
           </a>
-          <div className="language-toggle" aria-label={text.language}>
-            <button className={language === 'zh' ? 'active' : ''} onClick={() => setLanguage('zh')}>中</button>
-            <button className={language === 'en' ? 'active' : ''} onClick={() => setLanguage('en')}>EN</button>
-          </div>
+          <ToolbarMenu {...menus} id="preferences" label={text.preferences} trigger={<>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h3m4 0h9M4 17h9m4 0h3"/><circle cx="9" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></svg>
+            <span>中 / EN</span></>}>
+            <span>{text.appearance}</span>
+            <div className="segments theme-toggle" role="group" aria-label={text.appearance}>
+              {(['light', 'dark', 'system'] as const).map((mode) => (
+                <button key={mode} aria-pressed={theme === mode} onClick={() => setTheme(mode)}>
+                  <ThemeIcon mode={mode} />{text.theme[mode]}
+                </button>
+              ))}
+            </div>
+            <span>{text.language}</span>
+            <div className="segments language-toggle" role="group" aria-label={text.language}>
+              <button aria-pressed={language === 'zh'} onClick={() => setLanguage('zh')}>中文</button>
+              <button aria-pressed={language === 'en'} onClick={() => setLanguage('en')}>English</button>
+            </div>
+          </ToolbarMenu>
         </div>
       </header>
 
       <div className="project-toolbar" role="toolbar" aria-label={language === 'zh' ? '编辑操作' : 'Edit actions'}>
-            <div className="project-actions">
-              <button className="project-action-button primary-action" onClick={() => startBlank(52, 52)}><PlusIcon /><span>{text.new}</span></button>
-              <button className="project-action-button" onClick={clearCanvas}><TrashIcon /><span>{text.clear}</span></button>
-              <span className="project-action-divider" aria-hidden="true" />
-              <button className="project-action-button history-action" onClick={undo} disabled={past.length === 0} title={`${text.undo} (Ctrl+Z / ⌘Z)`} aria-keyshortcuts="Control+Z Meta+Z"><UndoIcon /><span>{text.undo}</span></button>
-              <button className="project-action-button history-action" onClick={redo} disabled={future.length === 0} title={`${text.redo} (Ctrl+Shift+Z / ⌘⇧Z / Ctrl+Y)`} aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y"><RedoIcon /><span>{text.redo}</span></button>
+        <div className="display-controls">
+          <PanelToggle side="left" language={language} hidden={hideLeft} onToggle={() => setHideLeft(!hideLeft)} />
+          {shapeToggle}
+        </div>
+        <button className="drawer-button" aria-label={text.imagePanel} title={text.imagePanel}
+          aria-expanded={drawer === 'images'} onClick={() => setDrawer(drawer === 'images' ? null : 'images')}>
+          <ImageIcon /><span>{text.imagePanel}</span>
+        </button>
+        <div className="project-actions">
+          <button className="project-action-button" aria-label={text.new} title={text.new} onClick={() => startBlank()}>
+            <PlusIcon /><span>{text.new}</span>
+          </button>
+          <span className="command-divider" />
+          <button className="project-action-button history-action" onClick={undo} disabled={past.length === 0} title={`${text.undo} (Ctrl+Z / ⌘Z)`} aria-keyshortcuts="Control+Z Meta+Z"><UndoIcon /><span>{text.undo}</span></button>
+          <button className="project-action-button history-action" onClick={redo} disabled={future.length === 0} title={`${text.redo} (Ctrl+Shift+Z / ⌘⇧Z / Ctrl+Y)`} aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y"><RedoIcon /><span>{text.redo}</span></button>
+          <span className="command-divider" />
+          <button className="project-action-button clear-layer" aria-label={text.clear} title={text.clear}
+            disabled={!!editBlock || !activeLayer.cells.some(Boolean)} onClick={clearCanvas}>
+            <TrashIcon /><span>{text.clear}</span>
+          </button>
+        </div>
+        <div className="panel-actions">
+          <ToolbarMenu {...menus} id="view" label={text.view} trigger={<><EyeIcon visible />{text.view}</>}>
+            {shapeToggle}
+            <div className="view-options">
+              {([['showGrid', text.grid], ['showCoordinates', text.coordinates], ['showColorCodes', text.showColorCodes], ['showLayerOverlap', text.layerOverlap]] as const).map(([key, label]) => (
+                <label className="switch-row" key={key}>
+                  {label}
+                  <input type="checkbox" checked={project.settings[key]}
+                    onChange={(event) => updateProject({ ...project, settings: { ...project.settings, [key]: event.target.checked } })} />
+                </label>
+              ))}
             </div>
+            {boardEditor}
+          </ToolbarMenu>
+          {selectedColor && (
+            <button className="current-ink" aria-label={`${text.searchColors} · ${selectedColor.name}`} title={`${text.searchColors} (/)`} onClick={focusPalette}>
+              <span className="color-bead" style={{ backgroundColor: selectedColor.hex }} />{selectedColor.primaryCode}
+            </button>
+          )}
+          <PanelToggle side="right" language={language} hidden={hideRight} onToggle={() => {
+            setHighlightedColorId(null);
+            setHideRight(!hideRight);
+          }} />
+          <button className="drawer-button" aria-expanded={drawer === 'panels'} onClick={() => setDrawer(drawer === 'panels' ? null : 'panels')}>{text.toolsPanel}</button>
+        </div>
       </div>
 
-      <aside className="left-panel">
-        <section className="left-card preview-card">
-          <div className="left-card-header">
-            <div>
-              <strong>{text.preview3d}</strong>
-              <span>{text.liveBoard}</span>
+      {drawer && <button className="drawer-shade" aria-label={text.close} onClick={() => setDrawer(null)} />}
+      <aside id="left-panel" className="left-panel">
+        <section className="left-card image-card">
+          <h2>
+            <ImageIcon />{text.imageToPattern}
+            <span className="help-dot" {...imageHelpProps(text.autoGenerateHint)}>?</span>
+          </h2>
+          <button className={`upload-zone${isGenerating ? ' is-generating' : ''}`} onClick={() => fileInputRef.current?.click()}>
+            {pendingImageUrl ? <img src={pendingImageUrl} alt="" /> : <UploadIcon />}
+            <span className="upload-zone-text">
+              <strong>{isGenerating ? text.preparingPattern : pendingFile?.name ?? text.uploadImage}</strong>
+              <span>{pendingFile ? 'PNG · JPG · WebP' : text.importHint}</span>
+            </span>
+          </button>
+
+          <details className="conversion" key={pendingFile ? 'loaded' : 'empty'} open={!!pendingFile}>
+            <summary>{text.importSettings}<small>{text.conversionSummary(convertWidth, maxColors)}</small><Chevron /></summary>
+            <div className="image-field-grid">
+              <label className="image-number-field">
+                <span className="field-label-with-help">
+                  {text.width}
+                  <span className="help-dot image-help-dot" {...imageHelpProps(text.heightFromRatio)}>?</span>
+                </span>
+                <input aria-label="Output width" type="number" min={8} max={180} value={convertWidth || ''} onChange={(event) => setConvertWidth(Number(event.target.value))}
+                  onBlur={() => setConvertWidth(clampInteger(convertWidth || defaultImportSettings.width, 8, 180))} />
+              </label>
+              <label className="image-range-field">
+                <span>
+                  <span className="field-label-with-help">
+                    {text.colors}
+                    <span className="help-dot image-help-dot" {...imageHelpProps(text.colorsHint)}>?</span>
+                  </span>
+                  <strong>{maxColors}</strong>
+                </span>
+                <Slider aria-label="Color limit" min={6} max={48} step={1} value={maxColors} onChange={(event) => setMaxColors(Number(event.target.value))} />
+              </label>
             </div>
-            <small>{totalBeads} {language === 'zh' ? '颗' : 'beads'}</small>
-          </div>
+
+            <div className="stacked-field">
+              <span>{text.generationStyle}</span>
+              <div className="segments" role="group" aria-label={text.generationStyle}>
+                {(['cartoon', 'realistic'] as const).map((style) => (
+                  <button key={style} aria-pressed={generationStyle === style} onClick={() => setGenerationStyle(style)}>
+                    {style === 'cartoon' ? text.generationStyleCartoon : text.generationStyleRealistic}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <label className="stacked-field image-background-field">
+              <span>{text.background}</span>
+              <select aria-label="Background handling" value={backgroundMode} onChange={(event) => setBackgroundMode(event.target.value as BackgroundMode)}>
+                <option value="keep">{text.keepBackground}</option>
+                <option value="remove-white">{text.removeWhite}</option>
+              </select>
+            </label>
+            {backgroundMode === 'remove-white' && (
+              <label className="image-range-field">
+                <span>
+                  <span className="field-label-with-help">
+                    {text.tolerance}
+                    <span className="help-dot image-help-dot" {...imageHelpProps(text.toleranceHint)}>?</span>
+                  </span>
+                  <strong>{tolerance}</strong>
+                </span>
+                <Slider aria-label="Background tolerance" min={0} max={120} step={1} value={tolerance} onChange={(event) => setTolerance(Number(event.target.value))} />
+              </label>
+            )}
+          </details>
+          {pendingFile && !autoUpdate && (
+            <button className="regenerate" disabled={!!editBlock || isGenerating} title={editBlock}
+              onClick={() => requestImage(pendingFile)}>{text.regenerate}</button>
+          )}
+        </section>
+
+        <section className="left-card preview-card">
+          <h2><CubeIcon />{text.preview3d}</h2>
           <ThreePreview
             project={displayProject}
             title={text.preview3d}
             emptyLabel={text.previewEmpty}
+            unavailableLabel={text.previewUnavailable}
             closeLabel={text.close}
             expandLabel={text.expandPreview}
           />
         </section>
 
-        <section className="left-card image-card">
-          <div className="left-card-header">
-            <div>
-              <strong className="field-label-with-help">
-                {text.imageToPattern}
-                <span className="help-dot image-help-dot" {...imageHelpProps(text.autoGenerateHint)}>?</span>
-              </strong>
-            </div>
-            <small>{pendingFile ? text.ready : text.noImage}</small>
-          </div>
-
-          <button className={pendingImageUrl ? `upload-zone has-image${isGenerating ? ' is-generating' : ''}` : `upload-zone${isGenerating ? ' is-generating' : ''}`} onClick={() => fileInputRef.current?.click()}>
-            {pendingImageUrl && <img src={pendingImageUrl} alt="" />}
-            <span className="upload-zone-text">
-              <strong>{isGenerating ? text.preparingPattern : pendingFile ? pendingFile.name : text.uploadImage}</strong>
-              <span>{isGenerating ? pendingFile?.name : pendingFile ? 'PNG / JPG / WebP' : 'PNG, JPG, WebP'}</span>
-            </span>
-          </button>
-
-          <div className="image-field-grid">
-            <label className="image-number-field">
-              <span className="field-label-with-help">
-                {text.width}
-                <span className="help-dot image-help-dot" {...imageHelpProps(text.heightFromRatio)}>?</span>
-              </span>
-              <input aria-label="Output width" type="number" min={8} max={180} value={convertWidth} onChange={(event) => setConvertWidth(Number(event.target.value))} />
-            </label>
-            <label className="image-range-field">
-              <span>
-                <span className="field-label-with-help">
-                  {text.colors}
-                  <span className="help-dot image-help-dot" {...imageHelpProps(text.colorsHint)}>?</span>
-                </span>
-                <strong>{maxColors}</strong>
-              </span>
-              <input aria-label="Color limit" type="range" min={6} max={48} step={1} value={maxColors} onChange={(event) => setMaxColors(Number(event.target.value))} />
-            </label>
-            <label className="image-range-field">
-              <span>
-                <span className="field-label-with-help">
-                  {text.tolerance}
-                  <span className="help-dot image-help-dot" {...imageHelpProps(text.toleranceHint)}>?</span>
-                </span>
-                <strong>{tolerance}</strong>
-              </span>
-              <input aria-label="Background tolerance" type="range" min={0} max={120} step={1} value={tolerance} onChange={(event) => setTolerance(Number(event.target.value))} />
-            </label>
-          </div>
-
-          <label className="stacked-field image-style-field">
-            <span>{text.generationStyle}</span>
-            <select
-              aria-label="Generation style"
-              value={generationStyle}
-              onChange={(event) => setGenerationStyle(event.target.value as GenerationStyle)}
-            >
-              <option value="cartoon">{text.generationStyleCartoon}</option>
-              <option value="realistic">{text.generationStyleRealistic}</option>
-            </select>
-          </label>
-
-          <label className="stacked-field image-background-field">
-            <span>{text.background}</span>
-            <select aria-label="Background handling" value={backgroundMode} onChange={(event) => setBackgroundMode(event.target.value as BackgroundMode)}>
-              <option value="keep">{text.keepBackground}</option>
-              <option value="remove-white">{text.removeWhite}</option>
-            </select>
-          </label>
-        </section>
-
         <section className="left-card reference-card">
-          <div className="left-card-header">
-            <div>
-              <strong>{text.referenceImage}</strong>
-              <span>{text.referenceHint}</span>
-            </div>
-            <small>{referenceImageUrl ? text.ready : text.noImage}</small>
-          </div>
-
-          <button className={referenceImageUrl ? 'upload-zone reference-upload-zone has-image' : 'upload-zone reference-upload-zone'} onClick={() => referenceInputRef.current?.click()}>
-            {referenceImageUrl && <img src={referenceImageUrl} alt="" />}
-            <span className="upload-zone-text">
-              <strong>{referenceFile ? referenceFile.name : text.uploadReferenceImage}</strong>
-              <span>{referenceFile ? 'PNG / JPG / WebP' : 'PNG, JPG, WebP'}</span>
-            </span>
+          <h2><DuplicateIcon />{text.referenceImage}
+            {referenceImageUrl && (
+              <label className="switch-row reference-switch">
+                <input type="checkbox" aria-label={text.showReferenceImage} title={text.showReferenceImage}
+                  checked={referenceVisible} onChange={(event) => setReferenceVisible(event.target.checked)} />
+              </label>
+            )}
+          </h2>
+          <button className="upload-zone reference-upload-zone" onClick={() => referenceInputRef.current?.click()}>
+            {referenceImageUrl ? <img src={referenceImageUrl} alt="" /> : <PlusIcon />}
+            <span className="upload-zone-text">{referenceFile?.name ?? pendingFile?.name ?? text.uploadReferenceImage}</span>
           </button>
+          {referenceImageUrl && referenceVisible && (
+            <>
+              <label className="image-range-field reference-opacity-field">
+                <span>
+                  <span>{text.referenceOpacity}</span>
+                  <strong>{Math.round((1 - referenceOpacity) * 100)}%</strong>
+                </span>
+                <Slider
+                  aria-label="Reference opacity"
+                  min={0.1}
+                  max={0.95}
+                  step={0.05}
+                  value={1 - referenceOpacity}
+                  onChange={(event) => setReferenceOpacity(1 - Number(event.target.value))}
+                />
+              </label>
 
-          <label className="switch-row reference-switch">
-            <span>{text.showReferenceImage}</span>
-            <input
-              type="checkbox"
-              checked={referenceVisible}
-              disabled={!referenceImageUrl}
-              onChange={(event) => setReferenceVisible(event.target.checked)}
-            />
-          </label>
-
-          <label className="image-range-field reference-opacity-field">
-            <span>
-              <span>{text.referenceOpacity}</span>
-              <strong>{Math.round((1 - referenceOpacity) * 100)}%</strong>
-            </span>
-            <input
-              aria-label="Reference opacity"
-              type="range"
-              min={0.1}
-              max={0.95}
-              step={0.05}
-              value={1 - referenceOpacity}
-              disabled={!referenceImageUrl || !referenceVisible}
-              onChange={(event) => setReferenceOpacity(1 - Number(event.target.value))}
-            />
-          </label>
-
-          <div className="reference-adjust-row">
-            <label className="switch-row reference-switch">
-              <span>{text.referenceAdjust}</span>
-              <input
-                type="checkbox"
-                checked={referenceAdjusting}
-                disabled={!referenceImageUrl || !referenceVisible}
-                onChange={(event) => setReferenceAdjusting(event.target.checked)}
-              />
-            </label>
-            <button
-              type="button"
-              className="reference-reset-button"
-              disabled={!referenceImageUrl}
-              onClick={resetReferenceTransform}
-            >
-              {text.resetReferenceTransform}
-            </button>
-          </div>
-
-          <div className="reference-control-grid">
-            <label className="stacked-field reference-placement-field">
-              <span>{text.referencePlacement}</span>
-              <div className="reference-placement-toggle" aria-label={text.referencePlacement}>
+              <div className="reference-adjust-row">
+                <label className="switch-row reference-switch">
+                  <span>{text.referenceAdjust}</span>
+                  <input
+                    type="checkbox"
+                    checked={referenceAdjusting}
+                    onChange={(event) => setReferenceAdjusting(event.target.checked)}
+                  />
+                </label>
                 <button
                   type="button"
-                  className={referencePlacement === 'below' ? 'active' : ''}
-                  disabled={!referenceImageUrl}
-                  aria-pressed={referencePlacement === 'below'}
-                  onClick={() => setReferencePlacement('below')}
+                  className="reference-reset-button"
+                  onClick={resetReferenceTransform}
                 >
-                  {text.referenceBelow}
-                </button>
-                <button
-                  type="button"
-                  className={referencePlacement === 'above' ? 'active' : ''}
-                  disabled={!referenceImageUrl}
-                  aria-pressed={referencePlacement === 'above'}
-                  onClick={() => setReferencePlacement('above')}
-                >
-                  {text.referenceAbove}
+                  {text.resetReferenceTransform}
                 </button>
               </div>
-            </label>
-          </div>
+
+              <div className="stacked-field">
+                <span>{text.referencePlacement}</span>
+                <div className="segments" role="group" aria-label={text.referencePlacement}>
+                  {(['below', 'above'] as const).map((placement) => (
+                    <button key={placement} aria-pressed={referencePlacement === placement} onClick={() => setReferencePlacement(placement)}>
+                      {placement === 'below' ? text.referenceBelow : text.referenceAbove}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
         </section>
       </aside>
 
       <aside className="tool-rail">
-        {tools.map((item) => (
-          <button
-            key={item.id}
-            className={tool === item.id ? 'tool-button active' : 'tool-button'}
-            aria-label={text.tools[item.id].title}
-            title={`${text.tools[item.id].title} (${item.shortcut}) — ${text.tools[item.id].hint}`}
-            aria-keyshortcuts={item.shortcut.toLowerCase()}
-            aria-pressed={tool === item.id}
-            type="button"
-            onPointerDown={(event) => {
-              if (event.pointerType === 'mouse') return;
-              event.preventDefault();
-              activateTool(item.id);
-            }}
-            onClick={() => activateTool(item.id)}
-          >
-            <ToolIcon tool={item.id} />
-            <span>{text.tools[item.id].title}</span>
-          </button>
-        ))}
-        {tool === 'pencil' && showPencilOptions && (
-          <div className="tool-options pencil-options" onMouseLeave={() => setShowPencilOptions(false)}>
-            <div className="right-click-toggle compact" aria-label={text.rightClick}>
-              <span className="field-label-with-help">
-                {text.rightClick}
-                <span className="help-dot mini" data-tooltip={text.rightClickHint} aria-label={text.rightClickHint} tabIndex={0}>?</span>
-              </span>
-              <div>
-                {(['pan', 'erase'] as RightClickAction[]).map((action) => (
-                  <button
-                    key={action}
-                    className={project.settings.rightClickAction === action ? 'active' : ''}
-                    type="button"
-                    aria-pressed={project.settings.rightClickAction === action}
-                    onClick={() =>
-                      updateProject({
-                        ...project,
-                        settings: { ...project.settings, rightClickAction: action },
-                      })
-                    }
-                  >
-                    {action === 'pan' ? text.pan : text.erase}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-        {tool === 'eraser' && showEraserOptions && (
-          <div className="tool-options eraser-options" onMouseLeave={() => setShowEraserOptions(false)}>
-            <div className="tool-options-header">
-              <span>{text.eraserSize}</span>
-              <strong>{text.brushCells(eraserSize)}</strong>
-            </div>
-            <div className="brush-preview" aria-hidden="true">
-              {eraserSize > 0 ? (
-                <span style={{ width: `${10 + eraserSize * 3}px`, height: `${10 + eraserSize * 3}px` }} />
-              ) : (
-                <span className="brush-preview-dot" />
-              )}
-            </div>
-            <input
-              aria-label={text.eraserSize}
-              type="range"
-              min={0}
-              max={9}
-              step={0.5}
-              value={eraserSize}
-              onChange={(event) => setEraserSize(Number(event.target.value))}
-            />
-          </div>
-        )}
-        {tool === 'remove' && showRemoveOptions && (
-          <div className="tool-options remove-options" onMouseLeave={() => setShowRemoveOptions(false)}>
-            <div className="right-click-toggle compact remove-scope-toggle" aria-label={text.removeScope}>
-              <span>{text.removeScope}</span>
-              <div>
-                {(['same-connected', 'all-same-color', 'connected'] as RemoveMode[]).map((mode) => (
-                  <button
-                    key={mode}
-                    className={removeMode === mode ? 'active' : ''}
-                    type="button"
-                    aria-pressed={removeMode === mode}
-                    onClick={() => setRemoveMode(mode)}
-                  >
-                    {mode === 'same-connected'
-                      ? text.removeSameConnected
-                      : mode === 'all-same-color'
-                        ? text.removeAllSameColor
-                        : text.removeConnected}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-        {tool === 'move' && showMoveOptions && (
-          <div className="tool-options move-options" onMouseLeave={() => setShowMoveOptions(false)}>
-            <div className="right-click-toggle compact" aria-label={text.moveScope}>
-              <span>{text.moveScope}</span>
-              <div>
-                {(['layer', 'partial'] as MoveMode[]).map((mode) => (
-                  <button
-                    key={mode}
-                    className={moveMode === mode ? 'active' : ''}
-                    type="button"
-                    aria-pressed={moveMode === mode}
-                    onClick={() => setMoveMode(mode)}
-                  >
-                    {mode === 'layer' ? text.moveLayer : text.movePartial}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-        {(tool === 'copy' || tool === 'paste') && showClipboardOptions && (
-          <div
-            className={`tool-options clipboard-options ${tool === 'copy' ? 'copy-options' : 'paste-options'}`}
-            onMouseLeave={() => setShowClipboardOptions(false)}
-          >
-            {tool === 'copy' && (
-              <div className="right-click-toggle compact clipboard-mode-toggle" aria-label={text.copyScope}>
-                <span>{text.copyScope}</span>
-                <div>
-                  {(['connected', 'selection'] as CopyMode[]).map((mode) => (
-                    <button
-                      key={mode}
-                      className={copyMode === mode ? 'active' : ''}
-                      type="button"
-                      aria-pressed={copyMode === mode}
-                      onClick={() => {
-                        setCopyMode(mode);
-                        setCopySelectionIndices([]);
-                      }}
-                    >
-                      {mode === 'connected' ? text.copyConnected : text.copySelection}
-                    </button>
-                  ))}
-                </div>
-                {copyMode === 'selection' && <p className="tool-hint compact-hint">{text.copySelectionHint}</p>}
-              </div>
-            )}
-            <div className="clipboard-tool-header">
-              <div>
-                <strong>{text.clipboardPreview}</strong>
-                {clipboardPattern && (
-                  <span>{text.clipboardSize(clipboardPattern.width, clipboardPattern.height, clipboardPattern.cells.filter(Boolean).length)}</span>
-                )}
-              </div>
-              <button
-                className="clipboard-reset-button"
-                type="button"
-                aria-label={text.resetClipboard}
-                title={text.resetClipboard}
-                disabled={!clipboardPattern && copySelectionIndices.length === 0}
-                onClick={resetClipboard}
-              >
-                <ResetIcon />
+        <div className="tool-buttons">
+          {tools.map((item) => (
+            <button
+              key={item.id}
+              className={tool === item.id ? 'tool-button active' : 'tool-button'}
+              aria-label={text.tools[item.id].title}
+              title={`${text.tools[item.id].title} (${item.shortcut}) — ${text.tools[item.id].hint}`}
+              aria-keyshortcuts={item.shortcut.toLowerCase()}
+              aria-pressed={tool === item.id}
+              aria-expanded={hasOptions(item.id) ? tool === item.id && optionsOpen : undefined}
+              type="button"
+              onClick={() => activateTool(item.id)}
+            >
+              {item.id === 'shape' && shapeKind !== 'line' ? <ShapeOptionIcon shape={shapeKind} /> : <ToolIcon tool={item.id} />}
+              <span>{text.tools[item.id].title}</span>
+            </button>
+          ))}
+        </div>
+        {optionsOpen && hasOptions(tool) && (
+          <div key={tool} className={`tool-options ${tool}-options`} role="group" aria-label={text.tools[tool].title}>
+            <div className="tool-heading">
+              <strong>{text.tools[tool].title}</strong>
+              <button className="tool-options-close" aria-label={text.close} title={text.close} onClick={() => setOptionsOpen(false)}>
+                <CloseIcon />
               </button>
             </div>
-            {clipboardPattern ? (
-              <ClipboardPreview pattern={clipboardPattern} />
-            ) : (
-              <div className="clipboard-empty">{text.clipboardEmpty}</div>
+            {tool === 'pencil' && (
+              <ToolChoices<RightClickAction> label={text.rightClick} value={project.settings.rightClickAction}
+                help={<span className="help-dot" {...imageHelpProps(text.rightClickHint)}>?</span>}
+                options={[['pan', text.pan], ['erase', text.erase]]}
+                onChange={(rightClickAction) => updateProject({ ...project, settings: { ...project.settings, rightClickAction } })} />
             )}
-          </div>
-        )}
-        {tool === 'mirror' && showMirrorOptions && (
-          <div className="tool-options mirror-options" onMouseLeave={() => setShowMirrorOptions(false)}>
-            <div className="right-click-toggle compact" aria-label={text.moveScope}>
-              <span>{text.moveScope}</span>
-              <div>
-                {(['layer', 'partial'] as MoveMode[]).map((mode) => (
-                  <button
-                    key={mode}
-                    className={mirrorMode === mode ? 'active' : ''}
-                    type="button"
-                    aria-pressed={mirrorMode === mode}
-                    onClick={() => setMirrorMode(mode)}
-                  >
-                    {mode === 'layer' ? text.moveLayer : text.movePartial}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="right-click-toggle compact" aria-label={text.mirrorDirection}>
-              <span>{text.mirrorDirection}</span>
-              <div>
-                {(['horizontal', 'vertical'] as MirrorDirection[]).map((direction) => (
-                  <button
-                    key={direction}
-                    className={mirrorDirection === direction ? 'active' : ''}
-                    type="button"
-                    aria-pressed={mirrorDirection === direction}
-                    onClick={() => setMirrorDirection(direction)}
-                  >
-                    {direction === 'horizontal' ? text.mirrorHorizontal : text.mirrorVertical}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-        {tool === 'shape' && showShapeOptions && (
-          <div className="tool-options shape-options" onMouseLeave={() => setShowShapeOptions(false)}>
-            <div className="right-click-toggle compact" aria-label={text.shapeStyle}>
-              <span>{text.shapeStyle}</span>
-              <div>
-                {(['outline', 'filled'] as ShapeFillMode[]).map((mode) => (
-                  <button
-                    key={mode}
-                    className={shapeFillMode === mode ? 'active' : ''}
-                    type="button"
-                    aria-pressed={shapeFillMode === mode}
-                    disabled={shapeKind === 'line' || shapeKind === 'arrow'}
-                    onClick={() => setShapeFillMode(mode)}
-                  >
-                    {mode === 'outline' ? text.shapeOutline : text.shapeFilled}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="shape-picker" aria-label={text.shapeType}>
-              <span>{text.shapeType}</span>
-              <div>
-                {(['line', 'rectangle', 'square', 'ellipse', 'circle', 'triangle', 'arrow'] as ShapeKind[]).map((kind) => (
-                  <button
-                    key={kind}
-                    className={shapeKind === kind ? 'active' : ''}
-                    type="button"
-                    aria-pressed={shapeKind === kind}
-                    onClick={() => setShapeKind(kind)}
-                  >
-                    <ShapeOptionIcon shape={kind} />
-                    <span>{shapeLabel[kind]}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-            {shapeKind === 'arrow' && (
-              <div className="shape-picker arrow-picker" aria-label={text.arrowStyle}>
-                <span>{text.arrowStyle}</span>
-                <div>
-                  {(['single', 'double', 'block'] as ArrowKind[]).map((kind) => (
-                    <button
-                      key={kind}
-                      className={arrowKind === kind ? 'active' : ''}
-                      type="button"
-                      aria-pressed={arrowKind === kind}
-                      onClick={() => setArrowKind(kind)}
-                    >
-                      <ArrowOptionIcon arrow={kind} />
-                      <span>{arrowLabel[kind]}</span>
-                    </button>
-                  ))}
+            {tool === 'eraser' && (
+              <>
+                <div className="tool-options-header">
+                  <span>{text.eraserSize}</span>
+                  <strong>{text.brushCells(eraserSize)}</strong>
                 </div>
-              </div>
-            )}
-          </div>
-        )}
-        {tool === 'text' && showTextOptions && (
-          <div className="tool-options text-options">
-            <label className="text-tool-field">
-              <span className="text-field-title">
-                {text.textContent}
-                <button
-                  className="tool-options-close"
-                  type="button"
-                  aria-label={text.close}
-                  title={text.close}
-                  onClick={() => setShowTextOptions(false)}
-                >
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M7 7l10 10" />
-                    <path d="M17 7L7 17" />
-                  </svg>
-                </button>
-              </span>
-              <input
-                type="text"
-                maxLength={32}
-                value={textToolValue}
-                placeholder={text.textPlaceholder}
-                onChange={(event) => setTextToolValue(event.target.value)}
-              />
-            </label>
-            <div className="right-click-toggle compact" aria-label={text.textDirection}>
-              <span>{text.textDirection}</span>
-              <div>
-                {(['horizontal', 'vertical'] as TextDirection[]).map((direction) => (
-                  <button
-                    key={direction}
-                    className={textToolDirection === direction ? 'active' : ''}
-                    type="button"
-                    aria-pressed={textToolDirection === direction}
-                    onClick={() => setTextToolDirection(direction)}
-                  >
-                    {direction === 'horizontal' ? text.textHorizontal : text.textVertical}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="tool-options-header">
-              <span>{text.textSize}</span>
-              <label className="tool-number-field" aria-label={text.textSize}>
-                <input
-                  type="number"
-                  min={5}
-                  max={72}
-                  step={1}
-                  value={textToolSize}
-                  onChange={(event) => setTextToolSize(Math.min(72, Math.max(5, Number(event.target.value) || 5)))}
-                />
-                <span>{language === 'zh' ? '格' : 'cells'}</span>
-              </label>
-            </div>
-            <input
-              aria-label={text.textSize}
-              type="range"
-              min={5}
-              max={72}
-              step={1}
-              value={textToolSize}
-              onChange={(event) => setTextToolSize(Number(event.target.value))}
-            />
-            <div className="tool-options-header">
-              <span>{text.textSpacing}</span>
-              <label className="tool-number-field" aria-label={text.textSpacing}>
-                <input
-                  type="number"
+                <div className="brush-preview" aria-hidden="true">
+                  {eraserSize > 0 ? (
+                    <span style={{ width: `${10 + eraserSize * 3}px`, height: `${10 + eraserSize * 3}px` }} />
+                  ) : (
+                    <span className="brush-preview-dot" />
+                  )}
+                </div>
+                <Slider
+                  aria-label={text.eraserSize}
                   min={0}
-                  max={24}
+                  max={9}
                   step={1}
-                  value={textToolSpacing}
-                  onChange={(event) => setTextToolSpacing(Math.min(24, Math.max(0, Number(event.target.value) || 0)))}
+                  value={eraserSize}
+                  onChange={(event) => setEraserSize(Number(event.target.value))}
                 />
-                <span>{language === 'zh' ? '格' : 'cells'}</span>
-              </label>
-            </div>
-            <input
-              aria-label={text.textSpacing}
-              type="range"
-              min={0}
-              max={24}
-              step={1}
-              value={textToolSpacing}
-              onChange={(event) => setTextToolSpacing(Number(event.target.value))}
-            />
-          </div>
-        )}
-        {tool === 'pan' && showPanOptions && (
-          <div className="tool-options pan-options" onMouseLeave={() => setShowPanOptions(false)}>
-            <div className="tool-options-header">
-              <strong>{text.tools.pan.title}</strong>
-            </div>
-            <p className="tool-hint">{text.panToolHint}</p>
+              </>
+            )}
+            {tool === 'remove' && (
+              <ToolChoices label={text.removeScope} value={removeMode} onChange={setRemoveMode}
+                options={[['same-connected', text.removeSameConnected], ['all-same-color', text.removeAllSameColor], ['connected', text.removeConnected]]} />
+            )}
+            {(tool === 'move' || tool === 'mirror') && (
+              <ToolChoices label={text.moveScope} value={tool === 'move' ? moveMode : mirrorMode}
+                onChange={tool === 'move' ? setMoveMode : setMirrorMode}
+                options={[['layer', text.moveLayer], ['partial', text.movePartial]]} />
+            )}
+            {(tool === 'copy' || tool === 'paste') && (
+              <>
+                {tool === 'copy' && (
+                  <ToolChoices<CopyMode> label={text.copyScope} value={copyMode}
+                    options={[['connected', text.copyConnected], ['selection', text.copySelection]]}
+                    onChange={(mode) => { setCopyMode(mode); setCopySelectionIndices([]); }} />
+                )}
+                {tool === 'copy' && copyMode === 'selection' && <p className="tool-hint">{text.copySelectionHint}</p>}
+                <div className="clipboard-tool-header">
+                  <div>
+                    <strong>{text.clipboardPreview}</strong>
+                    {clipboardPattern && (
+                      <span>{text.clipboardSize(clipboardPattern.width, clipboardPattern.height, clipboardPattern.cells.filter(Boolean).length)}</span>
+                    )}
+                  </div>
+                  <button
+                    className="clipboard-reset-button"
+                    type="button"
+                    aria-label={text.resetClipboard}
+                    title={text.resetClipboard}
+                    disabled={!clipboardPattern && copySelectionIndices.length === 0}
+                    onClick={resetClipboard}
+                  >
+                    <ResetIcon />
+                  </button>
+                </div>
+                {clipboardPattern ? (
+                  <ClipboardPreview pattern={clipboardPattern} />
+                ) : (
+                  <div className="clipboard-empty">{text.clipboardEmpty}</div>
+                )}
+              </>
+            )}
+            {tool === 'mirror' && (
+              <ToolChoices label={text.mirrorDirection} value={mirrorDirection} onChange={setMirrorDirection}
+                options={[['horizontal', text.mirrorHorizontal], ['vertical', text.mirrorVertical]]} />
+            )}
+            {tool === 'shape' && (
+              <>
+                <div className="shape-picker" aria-label={text.shapeType}>
+                  <div>
+                    {(['line', 'rectangle', 'square', 'ellipse', 'circle', 'triangle', 'arrow'] as ShapeKind[]).map((kind) => (
+                      <button
+                        key={kind}
+                        className={shapeKind === kind ? 'active' : ''}
+                        type="button"
+                        aria-pressed={shapeKind === kind}
+                        onClick={() => setShapeKind(kind)}
+                      >
+                        <ShapeOptionIcon shape={kind} />
+                        <span>{shapeLabel[kind]}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {shapeKind === 'arrow' && (
+                  <div className="shape-picker arrow-picker" aria-label={text.arrowStyle}>
+                    <span>{text.arrowStyle}</span>
+                    <div>
+                      {(['single', 'double', 'block'] as ArrowKind[]).map((kind) => (
+                        <button
+                          key={kind}
+                          className={arrowKind === kind ? 'active' : ''}
+                          type="button"
+                          aria-pressed={arrowKind === kind}
+                          onClick={() => setArrowKind(kind)}
+                        >
+                          <ArrowOptionIcon arrow={kind} />
+                          <span>{arrowLabel[kind]}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {shapeKind !== 'line' && shapeKind !== 'arrow' && (
+                  <ToolChoices label={text.shapeStyle} value={shapeFillMode} onChange={setShapeFillMode}
+                    options={[['outline', text.shapeOutline], ['filled', text.shapeFilled]]} />
+                )}
+              </>
+            )}
+            {tool === 'text' && (
+              <>
+                <input type="text" maxLength={32} aria-label={text.textContent} value={textToolValue}
+                  onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) setOptionsOpen(false); }}
+                  placeholder={text.textPlaceholder} onChange={(event) => setTextToolValue(event.target.value)} />
+                <ToolChoices label={text.textDirection} value={textToolDirection} onChange={setTextToolDirection}
+                  options={[['horizontal', text.textHorizontal], ['vertical', text.textVertical]]} />
+                <TextMeasure label={text.textSize} min={5} max={72} value={textToolSize} setValue={setTextToolSize} />
+                <TextMeasure label={text.textSpacing} min={0} max={24} value={textToolSpacing} setValue={setTextToolSpacing} />
+              </>
+            )}
+            {tool === 'pan' && (
+              <p className="tool-hint">{text.panToolHint}</p>
+            )}
           </div>
         )}
       </aside>
@@ -2120,10 +2195,10 @@ export default function App() {
       <WorkspaceCanvas
         project={displayProject}
         selectedColorId={selectedColorId}
-        highlightedColorId={highlightedColorId}
+        highlightedColorId={guiding ? (showAll ? null : guideId) : highlightedColorId}
+        dark={dark}
         highlightedCellIndices={isolatedCellIndices}
-        formatColorCode={displayCodeById}
-        tool={tool}
+        tool={guiding ? 'pan' : tool}
         eraserSize={eraserSize}
         moveMode={moveMode}
         removeMode={removeMode}
@@ -2138,25 +2213,16 @@ export default function App() {
         textToolSpacing={textToolSpacing}
         onTextToolSizeChange={setTextToolSize}
         referenceImageUrl={referenceImageUrl}
-        referenceImageVisible={referenceVisible && !isGenerating}
+        referenceImageVisible={!guiding && referenceVisible && !isGenerating}
         referenceImageOpacity={referenceOpacity}
         referenceImageScale={referenceScale}
         referenceImageOffset={referenceOffset}
-        referenceImageAdjusting={referenceAdjusting && referenceVisible && !isGenerating}
+        referenceImageAdjusting={!guiding && referenceAdjusting && referenceVisible && !isGenerating}
         referenceImagePlacement={referencePlacement}
         referenceAdjustHint={text.referenceAdjustHint}
         onReferenceOffsetChange={setReferenceOffset}
         onReferenceScaleChange={setReferenceScale}
         onCommitStart={() => {
-          setShowPencilOptions(false);
-          setShowEraserOptions(false);
-          setShowRemoveOptions(false);
-          setShowMoveOptions(false);
-          setShowMirrorOptions(false);
-          setShowShapeOptions(false);
-          setShowTextOptions(tool === 'text');
-          setShowClipboardOptions(false);
-          setShowPanOptions(false);
           commitHistory();
         }}
         onCellsChange={updateCells}
@@ -2168,15 +2234,7 @@ export default function App() {
           const beads = pattern.cells.filter(Boolean).length;
           setClipboardPattern(pattern);
           if (switchToPaste) setTool('paste');
-          setShowPencilOptions(false);
-          setShowEraserOptions(false);
-          setShowRemoveOptions(false);
-          setShowMoveOptions(false);
-          setShowMirrorOptions(false);
-          setShowShapeOptions(false);
-          setShowTextOptions(false);
-          setShowClipboardOptions(false);
-          setShowPanOptions(false);
+          setOptionsOpen(false);
           setNotice(text.copiedPattern(pattern.width, pattern.height, beads));
         }}
         onCopySelectionChange={(indices, pattern) => {
@@ -2185,163 +2243,165 @@ export default function App() {
           setNotice(pattern ? text.copySelectionUpdated(pattern.cells.filter(Boolean).length) : text.clipboardReset);
         }}
         onPastePattern={() => setNotice(text.pastedPattern)}
-        onPickColor={(colorId) => {
+        guideRow={showAll ? undefined : line?.row}
+        onGuidePick={guiding ? pickGuideColor : undefined}
+        onPickColor={(colorId, temporary) => {
           selectColor(colorId);
-          setTool('pencil');
-          setShowPencilOptions(false);
-          setShowEraserOptions(false);
-          setShowRemoveOptions(false);
-          setShowMoveOptions(false);
-          setShowMirrorOptions(false);
-          setShowShapeOptions(false);
-          setShowTextOptions(false);
-          setShowClipboardOptions(false);
-          setShowPanOptions(false);
-          setNotice(language === 'zh' ? '已从画布拾取颜色。' : 'Color picked from canvas.');
+          if (!temporary) setTool('pencil');
+          setOptionsOpen(false);
+          setNotice(getColor(colorId)?.name ?? '');
         }}
-        onHover={setHoverCell}
+        emptyLabel={text.empty}
+        zoomInLabel={language === 'zh' ? '放大' : 'Zoom in'}
+        zoomOutLabel={language === 'zh' ? '缩小' : 'Zoom out'}
         fitLabel={text.fit}
-        canEdit={!activeLayer.locked}
-        lockedHint={text.lockedCanvasHint}
+        canEdit={!guiding && !editBlock}
+        lockedHint={guiding ? '' : editBlock}
       />
 
-      <aside className="right-panel">
-        <div className="right-tabs" role="tablist" aria-label="Right panel">
-          <button
-            className={rightTab === 'palette' ? 'active' : ''}
-            role="tab"
-            aria-selected={rightTab === 'palette'}
-            onClick={() => setRightTab('palette')}
-          >
-            {text.palette}
-          </button>
-          <button
-            className={rightTab === 'layers' ? 'active' : ''}
-            role="tab"
-            aria-selected={rightTab === 'layers'}
-            onClick={() => setRightTab('layers')}
-          >
-            {text.layers}
-          </button>
-          <button
-            className={rightTab === 'usage' ? 'active' : ''}
-            role="tab"
-            aria-selected={rightTab === 'usage'}
-            onClick={() => setRightTab('usage')}
-          >
-            {text.usage}
-          </button>
-          <button
-            className={rightTab === 'adjustments' ? 'active' : ''}
-            role="tab"
-            aria-selected={rightTab === 'adjustments'}
-            onClick={() => setRightTab('adjustments')}
-          >
-            {text.adjustments}
-          </button>
-        </div>
-
-        <section className="panel-section status-section">
-          <div>
-            <strong>{notice}</strong>
-            <span>
-              {text.panelStatus(project.width, project.height, usage.length, totalBeads, boardCount)}
-            </span>
+      {guide && activeColor && (
+        <aside className="guide-panel">
+          <h2>{text.assemble}<small>{text.guideTip}</small></h2>
+          <div className="guide-progress">
+            <strong>{finished ? text.allPlaced : `${text.placed} ${placed.length} / ${canvasColors.length}`}</strong>
+            <span>{finished ? text.layerBeadCount(visibleCount) : text.remaining(visibleCount - placedCount)}</span>
+            <progress aria-label={text.placed} value={placedCount} max={visibleCount} />
           </div>
-          <span className="status-pill">{text.tools[tool].title}</span>
-        </section>
-
-        <details className="panel-section canvas-colors-section" open>
-          <summary className="canvas-colors-toggle">
-            <h2>{language === 'zh' ? '画布已用色号' : 'Colors used on canvas'}</h2>
-            <span>{usage.length} {language === 'zh' ? '色' : 'colors'}</span>
-          </summary>
-          <div className="usage-list canvas-colors-list">
-            {usage.map((row) => (
-              <button
-                key={row.color.id}
-                type="button"
-                onClick={() => selectColor(row.color.id)}
-                onMouseEnter={() => setHighlightedColorId(row.color.id)}
-                onMouseLeave={() => setHighlightedColorId(null)}
-              >
-                <span className="usage-chip" style={{ backgroundColor: row.color.hex }} />
-                <span className="usage-color-info">
-                  <strong>{displayCode(row.color)}</strong>
-                  <small>{displayName(row.color)}</small>
-                </span>
-                <span className="usage-count">
-                  <strong>{text.layerBeadCount(row.count)}</strong>
-                </span>
+          <div className="guide-controls">
+            <div className="segments guide-views" role="group" aria-label={text.visiblePattern}>
+              {text.guideViews.map((label: string, i: number) => (
+                <button key={i} className={i === 0 ? 'guide-overview' : undefined}
+                  aria-pressed={i === (showAll ? 0 : line ? 2 : 1)}
+                  onClick={() => updateGuide({ ...guide, row: i === 2 ? line?.row ?? rows[0].row : null }, i === 0)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            <button className="guide-undo" aria-label={text.undoMark} title={`${text.undoMark} (Ctrl+Z / ⌘Z)`}
+              disabled={!previousGuide} onClick={undoMark}><UndoIcon /></button>
+            <button className="guide-reset" aria-label={text.startOver} title={text.startOver} disabled={!placed.length}
+              onClick={() => {
+                if (!window.confirm(text.restartHint)) return;
+                setPreviousGuide({ progress: guide, overview: showAll });
+                updateGuide({ current: canvasColors[0].color.id, placed: [], row: null });
+              }}><ResetIcon /></button>
+          </div>
+          <div className="guide-current" aria-live="polite">
+            <span className="color-bead" style={{ backgroundColor: activeColor.color.hex }} />
+            <strong>{activeColor.color.primaryCode}</strong>
+            <span>{text.layerBeadCount(activeColor.count)}</span>
+            <button className={placed.includes(guide.current) ? '' : 'primary'} onClick={togglePlaced}>
+              {placed.includes(guide.current) ? text.unmark : text.markPlaced}
+            </button>
+          </div>
+          {line && !showAll && (
+            <div className="guide-row">
+              <button title={text.previousRow + ' (↑)'} aria-label={text.previousRow} disabled={!rowIndex} onClick={() => stepRow(-1)}>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6" /></svg>
+              </button>
+              <div aria-live="polite">
+                <strong>{text.rowNumber(line.row + 1)} · {text.layerBeadCount(line.count)}</strong>
+                <small>{rowIndex + 1} / {rows.length}</small>
+              </div>
+              <button title={text.nextRow + ' (↓)'} aria-label={text.nextRow} disabled={rowIndex === rows.length - 1} onClick={() => stepRow(1)}>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+              </button>
+              <p key={guideId + '-' + line.row} className="guide-columns">
+                <b>{text.columns}</b>{guideColumns(displayProject, line).map((range) => <span key={range}>{range}</span>)}
+              </p>
+            </div>
+          )}
+          <div className="guide-list" aria-label={text.usedColors} aria-keyshortcuts="ArrowLeft ArrowRight">
+            {canvasColors.map(({ color, count }) => (
+              <button key={color.id} aria-pressed={color.id === guideId} onClick={() => pickGuideColor(color.id)}>
+                <span className="color-bead" style={{ backgroundColor: color.hex }} />
+                <strong>{color.primaryCode}</strong>
+                <span>{text.layerBeadCount(count)}</span>
+                <span aria-label={placed.includes(color.id) ? text.placed : undefined}>{placed.includes(color.id) && '✓'}</span>
               </button>
             ))}
-            {usage.length === 0 && <div className="usage-empty">{text.noUsage}</div>}
           </div>
-        </details>
+        </aside>
+      )}
+
+      <aside id="right-panel" className="right-panel">
+        <div className="right-tabs segments" role="tablist" aria-label={text.toolsPanel}>
+          {(['palette', 'layers', 'usage', 'adjustments'] as const).map((tab) => (
+            <button key={tab} role="tab" aria-selected={rightTab === tab} onClick={() => {
+              setRightTab(tab);
+              setHighlightedColorId(null);
+            }}>{text[tab]}</button>
+          ))}
+        </div>
 
         {rightTab === 'palette' && (
-          <section className="panel-section panel-tab-body palette-section">
-            <h2>{text.palette}</h2>
-            <div className="palette-selected-card">
-              <span style={{ backgroundColor: selectedColor?.hex }} />
-              <div className="palette-selected-main">
-                <strong>{selectedColor ? displayCode(selectedColor) : ''}</strong>
-                <small>{selectedColor ? displayName(selectedColor) : ''}</small>
-              </div>
-              <div className="palette-selected-hex">
+          <section className="panel-section palette-section">
+            <div className="palette-head">
+              <div className="palette-selected-card">
+                <span className="color-bead" style={{ backgroundColor: selectedColor?.hex }} />
+                <strong>{selectedColor?.name}</strong>
                 <small>{selectedColor?.hex}</small>
               </div>
-            </div>
-            <div className="recent-colors-field">
-              <span>{text.recentColors}</span>
-              <div className="recent-color-row">
-                {recentColors.map((color) => (
-                  <button
-                    key={color.id}
-                    type="button"
-                    className={selectedColorId === color.id ? 'active' : ''}
-                    title={`${displayCode(color)} ${displayName(color)}`}
-                    aria-label={`${text.recentColors} ${displayCode(color)}`}
-                    onClick={() => selectColor(color.id, { updateRecent: false })}
-                  >
-                    <span style={{ backgroundColor: color.hex }} />
-                    <small>{displayCode(color)}</small>
+              <div className="recent-color-row" role="group" aria-label={text.recentColors}>
+                {recentColors.map((color) => color && (
+                  <button key={color.id} title={color.name} aria-label={text.recentColors + ' ' + color.primaryCode}
+                    aria-pressed={selectedColorId === color.id} onClick={() => selectColor(color.id, { updateRecent: false })}>
+                    <span className="color-bead" style={{ backgroundColor: color.hex }} />
                   </button>
                 ))}
               </div>
             </div>
-            <div className="readonly-brand-field">
-              {text.brandCodes}
-              <select value={paletteMode} onChange={(event) => setPaletteMode(event.target.value as PaletteMode)}>
+            {canvasColors.length > 0 && (
+              <div className="canvas-colors-section" onMouseLeave={() => setHighlightedColorId(null)}>
+                <button className="used-toggle" aria-expanded={showUsed} onClick={() => {
+                  setShowUsed(!showUsed);
+                  setHighlightedColorId(null);
+                }}>
+                  {text.usedColors} <small>{canvasColors.length}</small><Chevron />
+                </button>
+                <div className="canvas-colors-list">
+                  {(showUsed ? canvasColors : canvasColors.slice(0, 5)).map(({ color, count }) => (
+                    <button key={color.id} title={`${color.name} · ${text.layerBeadCount(count)}`}
+                      aria-label={`${color.primaryCode} · ${text.layerBeadCount(count)}`}
+                      onClick={() => selectColor(color.id)} onMouseEnter={() => setHighlightedColorId(color.id)}
+                      onMouseLeave={() => setHighlightedColorId(null)}>
+                      <span className="color-bead" style={{ backgroundColor: color.hex }} />
+                      {showUsed && <><strong>{color.primaryCode}</strong><small>{count}</small></>}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="palette-controls">
+              <select aria-label={text.brandCodes} value={paletteMode} onChange={(event) => {
+                setPaletteMode(event.target.value as PaletteMode);
+                setPaletteGroup('all');
+              }}>
                 <option value="basic">{text.mardBasic}</option>
                 <option value="complete">{text.mardComplete}</option>
               </select>
+              <input ref={searchRef} type="search" aria-label={text.searchColors} placeholder={text.searchColors}
+                aria-keyshortcuts="/" title={`${text.searchColors} (/)`}
+                onFocus={(event) => event.currentTarget.scrollIntoView({ block: 'center' })}
+                value={query} onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing && search && visiblePalette.length) {
+                    selectColor(visiblePalette[0].id);
+                    event.currentTarget.blur();
+                  }
+                }} />
             </div>
             <div className="palette-filter" aria-label="Palette groups">
               {paletteGroups.map((group) => (
-                <button
-                  key={group.id}
-                  className={paletteGroup === group.id ? 'active' : ''}
-                  onClick={() => setPaletteGroup(group.id)}
-                >
-                  {group.label}
+                <button key={group} aria-pressed={!search && paletteGroup === group}
+                  onClick={() => { setPaletteGroup(group); setQuery(''); }}>
+                  {group === 'all' ? (language === 'zh' ? '全' : 'All') : group}
                 </button>
               ))}
             </div>
-            <div className="palette-grid">
-              {visiblePalette.map((color) => (
-                <button
-                  key={color.id}
-                  className={selectedColorId === color.id ? 'swatch active' : 'swatch'}
-                  title={`${displayCode(color)} ${displayName(color)}`}
-                  onClick={() => {
-                    selectColor(color.id);
-                  }}
-                >
-                  <span style={{ backgroundColor: color.hex }} />
-                  <small>{displayCode(color)}</small>
-                </button>
-              ))}
+            <div className="palette-grid" key={paletteMode + paletteGroup + search}>
+              {swatches}
+              {!visiblePalette.length && <div className="usage-empty">{text.noColors}</div>}
             </div>
           </section>
         )}
@@ -2370,6 +2430,7 @@ export default function App() {
               {[...layers].reverse().map((layer) => {
                 const layerIndex = layers.findIndex((item) => item.id === layer.id);
                 const isActive = layer.id === activeLayer.id;
+                const visible = project.settings.showActiveLayerOnly ? isActive : layer.visible;
                 const beadCount = layer.cells.filter(Boolean).length;
                 const displayName = layerDisplayName(layer, layerIndex);
                 const rowClassName = [
@@ -2382,6 +2443,7 @@ export default function App() {
                   <div
                     key={layer.id}
                     className={rowClassName}
+                    title={layerMetaText(isActive, visible, layer.locked, beadCount)}
                     onDragOver={(event) => {
                       if (!draggingLayerId || draggingLayerId === layer.id) return;
                       event.preventDefault();
@@ -2422,15 +2484,16 @@ export default function App() {
                       <DragHandleIcon />
                     </button>
                     <button
-                      className={layer.visible ? 'mini-icon-toggle visibility-toggle active' : 'mini-icon-toggle visibility-toggle'}
-                      title={layer.visible ? text.eye : text.hiddenLayer}
-                      aria-label={layer.visible ? text.eye : text.hiddenLayer}
+                      className={visible ? 'mini-icon-toggle visibility-toggle active' : 'mini-icon-toggle visibility-toggle'}
+                      title={visible ? text.eye : text.hiddenLayer}
+                      aria-label={visible ? text.eye : text.hiddenLayer}
+                      aria-pressed={visible}
                       onClick={(event) => {
                         event.stopPropagation();
-                        updateLayer(layer.id, { visible: !layer.visible });
+                        updateLayer(layer.id, { visible: !visible });
                       }}
                     >
-                      <EyeIcon visible={layer.visible} />
+                      <EyeIcon visible={visible} />
                     </button>
                     {editingLayerId === layer.id ? (
                       <form
@@ -2454,8 +2517,8 @@ export default function App() {
                             }
                           }}
                         />
-                        <span className="layer-meta">{layerMetaText(isActive, layer.visible, layer.locked, beadCount)}</span>
-                        <label className="checkline layer-count">
+                        <span className="layer-meta">{text.layerBeadCount(beadCount)}</span>
+                        <label className="checkline layer-count" onClick={(event) => event.stopPropagation()}>
                           <input
                             type="checkbox"
                             checked={layer.includeInUsage}
@@ -2483,10 +2546,8 @@ export default function App() {
                             </button>
                           </strong>
                         </div>
-                        <span className="layer-meta">
-                          {layerMetaText(isActive, layer.visible, layer.locked, beadCount)}
-                        </span>
-                        <label className="checkline layer-count">
+                        <span className="layer-meta">{text.layerBeadCount(beadCount)}</span>
+                        <label className="checkline layer-count" onClick={(event) => event.stopPropagation()}>
                           <input
                             type="checkbox"
                             checked={layer.includeInUsage}
@@ -2532,7 +2593,7 @@ export default function App() {
 
         {rightTab === 'usage' && (
           <section className="panel-section panel-tab-body usage-section">
-            <h2>{text.usage}</h2>
+            <h2>{text.usage}<small>{boardCount} {language === 'zh' ? '块拼豆板' : boardCount === 1 ? 'board' : 'boards'}</small>{usageExport}</h2>
             <div className="usage-overview">
               <div>
                 <span>{text.totalBeadsLabel}</span>
@@ -2547,40 +2608,21 @@ export default function App() {
                 <strong>{totalPacks}</strong>
               </div>
             </div>
-            <label className="usage-pack-setting">
-              <span>{text.beadsPerPack}</span>
-              <div className="usage-pack-control">
-                <div className="usage-pack-stepper">
-                  <button
-                    type="button"
-                    onClick={() => stepBeadsPerPack(-1)}
-                  >
-                    -
-                  </button>
-                  <input
-                    type="number"
-                    min={1}
-                    max={10000}
-                    step={500}
-                    value={project.settings.beadsPerPack}
-                    onChange={(event) => setBeadsPerPack(Number(event.target.value))}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => stepBeadsPerPack(1)}
-                  >
-                    +
-                  </button>
-                </div>
-                <small>{text.perPackUnit}</small>
+            <div className="usage-pack-setting">
+              <label htmlFor="beads-per-pack">{text.beadsPerPack}</label>
+              <div className="usage-pack-stepper">
+                <button disabled={project.settings.beadsPerPack <= 500} onClick={() => stepBeadsPerPack(-1)}>−</button>
+                <NumberField id="beads-per-pack" label={text.beadsPerPack} min={1} max={10000}
+                  value={project.settings.beadsPerPack} setValue={setBeadsPerPack} />
+                <button disabled={project.settings.beadsPerPack >= 10000} onClick={() => stepBeadsPerPack(1)}>+</button>
               </div>
-            </label>
+            </div>
             <div className="usage-summary-card">
               <div className="usage-summary-head">
                 <strong>{text.countedLayerTitle}</strong>
-                <span>{text.countedLayers(countedLayers.length)}</span>
+                <span>{countedLayers.length} / {layers.length}</span>
               </div>
-              <div className="usage-layer-actions">
+              {layers.length > 1 && <div className="usage-layer-actions">
                 <button
                   type="button"
                   className={countedLayers.length === layers.length ? 'active' : ''}
@@ -2595,7 +2637,7 @@ export default function App() {
                 >
                   {text.countCurrentLayer}
                 </button>
-              </div>
+              </div>}
               <div className="usage-layer-chips">
                 {layers.map((layer) => {
                   const isIncluded = layer.includeInUsage;
@@ -2638,17 +2680,19 @@ export default function App() {
               {usage.map((row) => (
                 <button
                   key={row.color.id}
+                  onClick={() => selectColor(row.color.id)}
+                  title={row.color.name}
                   onMouseEnter={() => setHighlightedColorId(row.color.id)}
                   onMouseLeave={() => setHighlightedColorId(null)}
                 >
-                  <span className="usage-chip" style={{ backgroundColor: row.color.hex }} />
+                  <span className="color-bead" style={{ backgroundColor: row.color.hex }} />
                   <span className="usage-color-info">
-                    <strong>{displayCode(row.color)}</strong>
-                    <small>{displayName(row.color)}</small>
+                    <strong>{row.color.primaryCode}</strong>
+                    <small>{row.color.hex}</small>
                   </span>
                   <span className="usage-count">
                     <strong>{row.count}</strong>
-                    <small>{row.packs} {text.packUnit}</small>
+                    <small>{text.packCount(row.packs)}</small>
                   </span>
                 </button>
               ))}
@@ -2663,7 +2707,7 @@ export default function App() {
               <h2>{text.adjustmentTitle}</h2>
               <span>{layerDisplayName(activeLayer, layers.findIndex((item) => item.id === activeLayer.id))}</span>
             </div>
-            <div className="adjustment-help">{text.adjustmentHint}</div>
+            <div className="adjustment-help">{editBlock || text.adjustmentHint}</div>
             {([
               ['brightness', text.brightness, -50, 50, '%'],
               ['contrast', text.contrast, -50, 50, '%'],
@@ -2676,31 +2720,31 @@ export default function App() {
                   <span>{label}</span>
                   <strong>{adjustments[key]}{unit}</strong>
                 </span>
-                <input
-                  type="range"
+                <Slider
                   min={min}
                   max={max}
                   step={key === 'hue' ? 5 : 1}
                   value={adjustments[key]}
+                  disabled={!!editBlock}
                   onChange={(event) => updateAdjustment(key, Number(event.target.value))}
                 />
               </label>
             ))}
             <div className="adjustment-actions">
-              <button type="button" onClick={resetAdjustments} disabled={!hasAdjustments(adjustments)}>
+              <button type="button" onClick={resetAdjustments} disabled={!!editBlock || !hasAdjustments(adjustments)}>
                 {text.resetAdjustments}
               </button>
             </div>
             <div className="adjustment-effect-card">
               <strong>{text.effects}</strong>
               <div className="adjustment-effect-grid">
-                <button type="button" onClick={() => applyLayerEffect('invert', text.invertEffect)} disabled={activeLayer.locked}>
+                <button type="button" onClick={() => applyLayerEffect('invert', text.invertEffect)} disabled={!!editBlock}>
                   {text.invertEffect}
                 </button>
-                <button type="button" onClick={() => applyLayerEffect('grayscale', text.grayscaleEffect)} disabled={activeLayer.locked}>
+                <button type="button" onClick={() => applyLayerEffect('grayscale', text.grayscaleEffect)} disabled={!!editBlock}>
                   {text.grayscaleEffect}
                 </button>
-                <button type="button" onClick={() => applyLayerEffect('blackWhite', text.blackWhiteEffect)} disabled={activeLayer.locked}>
+                <button type="button" onClick={() => applyLayerEffect('blackWhite', text.blackWhiteEffect)} disabled={!!editBlock}>
                   {text.blackWhiteEffect}
                 </button>
               </div>
@@ -2711,16 +2755,16 @@ export default function App() {
                 <b>{colorCleanupStrength}</b>
               </div>
               <span>{text.colorCleanupHint}</span>
-              <input
+              <Slider
                 aria-label="Color cleanup strength"
-                type="range"
                 min={1}
                 max={4}
                 step={1}
                 value={colorCleanupStrength}
+                disabled={!!editBlock}
                 onChange={(event) => setColorCleanupStrength(Number(event.target.value))}
               />
-              <button type="button" onClick={applyColorCleanup} disabled={activeLayer.locked}>
+              <button type="button" onClick={applyColorCleanup} disabled={!!editBlock}>
                 {text.applyColorCleanup}
               </button>
             </div>
@@ -2730,116 +2774,44 @@ export default function App() {
                 <b>{layerColorLimit}</b>
               </div>
               <span>{text.colorLimitHint}</span>
-              <input
+              <Slider
                 aria-label="Layer color limit"
-                type="range"
                 min={2}
                 max={48}
                 step={1}
                 value={layerColorLimit}
+                disabled={!!editBlock}
                 onChange={(event) => setLayerColorLimit(Number(event.target.value))}
               />
-              <button type="button" onClick={applyLayerColorLimit} disabled={activeLayer.locked}>
+              <button type="button" onClick={applyLayerColorLimit} disabled={!!editBlock}>
                 {text.applyColorLimit}
               </button>
             </div>
           </section>
         )}
 
-        {rightTab === 'palette' && (
-          <>
-            <section className="panel-section view-section">
-              <h2>{text.view}</h2>
-            <div className="view-toggle-grid">
-              <div className="view-shape-toggle" aria-label={text.beadShape}>
-                <span>{text.beadShape}</span>
-                <div>
-                  <button
-                    type="button"
-                    className={project.settings.beadDisplayMode === 'bead' ? 'active' : ''}
-                    aria-pressed={project.settings.beadDisplayMode === 'bead'}
-                    onClick={() => updateProject({ ...project, settings: { ...project.settings, beadDisplayMode: 'bead' } })}
-                  >
-                    <span className="shape-choice-icon shape-choice-icon-round" aria-hidden="true" />
-                    <span>{text.roundBeads}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={project.settings.beadDisplayMode === 'pixel' ? 'active' : ''}
-                    aria-pressed={project.settings.beadDisplayMode === 'pixel'}
-                    onClick={() => updateProject({ ...project, settings: { ...project.settings, beadDisplayMode: 'pixel' } })}
-                  >
-                    <span className="shape-choice-icon shape-choice-icon-square" aria-hidden="true" />
-                    <span>{text.squareBeads}</span>
-                  </button>
-                </div>
-              </div>
-              <div className="view-row">
-                <label className="checkline">
-                  <input
-                    type="checkbox"
-                    checked={project.settings.showGrid}
-                    onChange={(event) =>
-                      updateProject({ ...project, settings: { ...project.settings, showGrid: event.target.checked } })
-                    }
-                  />
-                  {text.grid}
-                </label>
-                <label className="checkline">
-                  <input
-                    type="checkbox"
-                    checked={project.settings.showCoordinates}
-                    onChange={(event) =>
-                      updateProject({ ...project, settings: { ...project.settings, showCoordinates: event.target.checked } })
-                    }
-                  />
-                  {text.coordinates}
-                </label>
-              </div>
-              <div className="view-row">
-                <label className="checkline">
-                  <input
-                    type="checkbox"
-                    checked={project.settings.showColorCodes}
-                    onChange={(event) =>
-                      updateProject({ ...project, settings: { ...project.settings, showColorCodes: event.target.checked } })
-                    }
-                  />
-                  {text.showColorCodes}
-                </label>
-                <label className="checkline">
-                  <input
-                    type="checkbox"
-                    checked={project.settings.showLayerOverlap}
-                    onChange={(event) =>
-                      updateProject({ ...project, settings: { ...project.settings, showLayerOverlap: event.target.checked } })
-                    }
-                  />
-                  {text.layerOverlap}
-                </label>
-              </div>
-            </div>
-            </section>
-
-            <section className="panel-section hover-section">
-              <h2>{text.cell}</h2>
-              {hoverCell ? (
-                <span>
-                  R{hoverCell.y + 1} C{hoverCell.x + 1} - {getColor(hoverCell.colorId)?.primaryCode ?? text.empty}
-                </span>
-              ) : (
-                <span>{text.hoverBoard}</span>
-              )}
-            </section>
-          </>
-        )}
       </aside>
+      {notice && <div className="notice" role="status">{notice}</div>}
       {floatingHelp && (
         <div className="floating-help-tooltip" style={{ left: floatingHelp.left, top: floatingHelp.top }}>
           {floatingHelp.text}
         </div>
       )}
     </main>
+    {(draftIssue || saveFailed) && (
+      <div className="save-warning" role="alert">
+        {draftIssue === 'corrupt' ? <>
+          <span>{text.draftPaused}</span>
+          <button onClick={() => {
+            const raw = readPreference(autosaveKey);
+            if (raw !== null) downloadDraftBackup(raw);
+            else setNotice(text.unreadableRecord);
+          }}>{text.backupDraft}</button>
+          <button onClick={() => { if (window.confirm(text.confirmResume)) setDraftIssue(null); }}>{text.resumeSave}</button>
+        </> : <button onClick={exportEditRecord}><ExportIcon />{text.saveFailed}</button>}
+      </div>
+    )}
+    </>
   );
 }
 
@@ -3114,6 +3086,144 @@ function clampInteger(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, Math.round(value)));
 }
 
+function ToolChoices<T extends string>({ label, help, value, options, onChange }: {
+  label: string; help?: React.ReactNode; value: T; options: [T, string][]; onChange: (next: T) => void;
+}) {
+  return (
+    <div className="tool-choices" role="group" aria-label={label}>
+      <span className="field-label-with-help">{label}{help}</span>
+      <div>
+        {options.map(([key, name]) => (
+          <button key={key} aria-pressed={key === value} onClick={() => onChange(key)}>{name}</button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+type NumberFieldProps = {
+  id?: string; label: string; min: number; max: number; value: number; setValue: (value: number) => void;
+};
+
+function NumberField({ id, label, min, max, value, setValue }: NumberFieldProps) {
+  const [entry, setEntry] = useState<string | null>(null);
+  return (
+    <input id={id} type="number" inputMode="numeric" aria-label={label} min={min} max={max} value={entry ?? value}
+      onChange={({ currentTarget: field }) => {
+        setEntry(field.value);
+        if (field.value && field.validity.valid) setValue(field.valueAsNumber);
+      }}
+      onBlur={() => {
+        if (entry && Number(entry) !== value) setValue(clampInteger(Number(entry), min, max));
+        setEntry(null);
+      }}
+      onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }}
+    />
+  );
+}
+
+function Slider(props: React.InputHTMLAttributes<HTMLInputElement> & { min: number; max: number; value: number }) {
+  const fill = (props.value - props.min) / (props.max - props.min);
+  return <input type="range" {...props} style={{ '--fill': `${fill * 100}%` } as React.CSSProperties} />;
+}
+
+function TextMeasure(props: NumberFieldProps) {
+  const { min, max, value, label, setValue } = props;
+  return (
+    <div className="text-measure">
+      <div className="tool-options-header">
+        <span>{label}</span>
+        <NumberField {...props} />
+      </div>
+      <Slider aria-label={label} min={min} max={max} value={value} onChange={(event) => setValue(event.target.valueAsNumber)} />
+    </div>
+  );
+}
+
+function ToolbarMenu({ id, label, trigger, menu, onToggle, closeLabel, children }: {
+  id: Menu; label: string; trigger: React.ReactNode; menu: Menu | null;
+  onToggle: (menu: Menu | null) => void; closeLabel: string; children: React.ReactNode;
+}) {
+  const open = menu === id;
+  return (
+    <div className={`command ${id}-menu`}>
+      <button className={`command-button ${id === 'export' ? 'print-export-button' : ''}`}
+        title={label} aria-label={label} aria-expanded={open} aria-controls={open ? id + '-panel' : undefined}
+        onClick={() => onToggle(open ? null : id)}>
+        {trigger}
+        {id !== 'export' && id !== 'preferences' && <Chevron />}
+      </button>
+      {open && (
+        <div className="command-popover" id={id + '-panel'} role="group" aria-label={label}>
+          <div className="command-heading">
+            <strong>{label}</strong>
+            <button className="print-export-close" aria-label={closeLabel} onClick={() => onToggle(null)}><CloseIcon /></button>
+          </div>
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Chevron() {
+  return <svg className="chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>;
+}
+
+function PanelToggle({ side, language, hidden, onToggle }: {
+  side: 'left' | 'right'; language: Language; hidden: boolean; onToggle: () => void;
+}) {
+  const left = side === 'left';
+  const label = language === 'zh'
+    ? `${hidden ? '展开' : '收起'}${left ? '图片' : '编辑'}面板`
+    : `${hidden ? 'Show' : 'Hide'} ${left ? 'image' : 'editing'} panel`;
+  return (
+    <button className="panel-toggle" aria-expanded={!hidden} aria-controls={`${side}-panel`} aria-label={label} title={label} onClick={onToggle}>
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="2.5" y="4" width="19" height="16" rx="3" />
+        <path d={left ? 'M9 4v16' : 'M15 4v16'} />
+        {!hidden && <rect x={left ? 4 : 16.5} y="5.5" width="3.5" height="13" rx="1" fill="currentColor" stroke="none" />}
+      </svg>
+    </button>
+  );
+}
+
+function BeadFlower() {
+  return (
+    <svg className="logo-mark" viewBox="0 0 40 40" aria-hidden="true" fill="none" strokeWidth="4.5">
+      {[0, 60, 120, 180, 240, 300].map((angle) => (
+        <circle key={angle} cx="20" cy="7" r="4.1" stroke={angle < 180 ? '#ef7554' : '#f39266'} transform={`rotate(${angle} 20 20)`} />
+      ))}
+      <circle cx="20" cy="20" r="4.1" stroke="#ffca55" />
+    </svg>
+  );
+}
+
+function ThemeIcon({ mode }: { mode: Theme }) {
+  const paths = {
+    light: 'M13 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0M10 2v1.6M10 16.4V18M2 10h1.6M16.4 10H18M4.3 4.3l1.2 1.2m9 9 1.2 1.2M4.3 15.7l1.2-1.2m9-9 1.2-1.2',
+    dark: 'M17.2 12.1A7.5 7.5 0 0 1 7.9 2.8a7.5 7.5 0 1 0 9.3 9.3Z',
+    system: 'M4 3.5h12a2 2 0 0 1 2 2V12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5.5a2 2 0 0 1 2-2ZM10 14v3M7 17h6',
+  };
+  return <svg viewBox="0 0 20 20" aria-hidden="true"><path d={paths[mode]} /></svg>;
+}
+
+function ImageIcon() {
+  return <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="3" width="15" height="14" rx="3" /><circle cx="7" cy="7.5" r="1.4" /><path d="m3 15 4-4 2.5 2.5 4-5 4 4" /></svg>;
+}
+
+function UploadIcon() {
+  return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M4 14v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" /></svg>;
+}
+
+function CubeIcon() {
+  return <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m10 1.5 7.5 4.3v8.4L10 18.5l-7.5-4.3V5.8L10 1.5Zm0 17V10m7.5-4.2L10 10 2.5 5.8" /></svg>;
+}
+
+function GridIcon() {
+  return <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="6" cy="6" r="3" /><circle cx="14" cy="6" r="3" /><circle cx="6" cy="14" r="3" /><path d="m11 14 2.2 2.2 4-4.5" /></svg>;
+}
+
 function PlusIcon() {
   return (
     <svg viewBox="0 0 20 20" aria-hidden="true">
@@ -3175,7 +3285,8 @@ function resizeCells(
   newWidth: number,
   newHeight: number,
 ): Array<string | null> {
-  const next = Array.from({ length: newWidth * newHeight }, () => null as string | null);
+  if (oldWidth === newWidth && oldHeight === newHeight) return cells;
+  const next = Array<string | null>(newWidth * newHeight).fill(null);
   const copyWidth = Math.min(oldWidth, newWidth);
   const copyHeight = Math.min(oldHeight, newHeight);
   for (let y = 0; y < copyHeight; y += 1) {

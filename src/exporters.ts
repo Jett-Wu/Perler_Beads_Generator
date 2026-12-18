@@ -1,3 +1,4 @@
+import { summarizeProjectUsage } from './usage';
 import { getColor, mappedCode } from './palette';
 import type { BeadLayer, BeadProject, UsageRow } from './types';
 
@@ -16,6 +17,10 @@ const PRINT_EXPORT_PPI = 330;
 const CSS_PIXEL_PPI = 96;
 const MAX_EXPORT_CANVAS_SIDE = 12000;
 const PRINT_EXPORT_SCALE = PRINT_EXPORT_PPI / CSS_PIXEL_PPI;
+
+export function downloadDraftBackup(raw: string): void {
+  downloadBlob('perler-draft.json', raw, 'application/json');
+}
 
 export function downloadProjectJson(project: BeadProject): void {
   downloadBlob(`${safeName(project.name || '\u62fc\u8c46\u7f16\u8f91\u8bb0\u5f55')}-\u7f16\u8f91\u8bb0\u5f55_perler.json`, JSON.stringify(project, null, 2), 'application/json');
@@ -55,16 +60,17 @@ export function downloadUsageCsv(project: BeadProject, usage: UsageRow[]): void 
 
 export function downloadUsageWorkbook(project: BeadProject): void {
   const usageLayers = (project.layers ?? []).filter((layer) => layer.includeInUsage);
-  const sheets = [
-    {
-      name: '\u603b\u6570',
-      rows: usageSheetRows(project, '\u603b\u6570', summarizeLayerUsage(project, usageLayers)),
-    },
-    ...usageLayers.map((layer, index) => ({
-      name: usageLayerSheetName(layer, index),
-      rows: usageSheetRows(project, usageLayerSheetName(layer, index), summarizeLayerUsage(project, [layer])),
-    })),
-  ];
+  const totals = new Map<string, ColorCount>();
+  const sheets = usageLayers.map((layer, index) => {
+    const name = usageLayerSheetName(layer, index);
+    const usage = summarizeProjectUsage({ ...project, cells: layer.cells });
+    for (const { color, count } of usage) {
+      totals.set(color.id, { color, count: (totals.get(color.id)?.count ?? 0) + count });
+    }
+    return { name, rows: usageSheetRows(project, name, usage) };
+  });
+  const totalUsage = [...totals.values()].sort((a, b) => b.count - a.count || a.color.primaryCode.localeCompare(b.color.primaryCode));
+  sheets.unshift({ name: '\u603b\u6570', rows: usageSheetRows(project, '\u603b\u6570', totalUsage) });
   const workbook = createXlsxWorkbook(sheets);
   downloadBlob(`${safeName(project.name || '\u62fc\u8c46\u56fe\u7eb8')}-\u7528\u91cf\u6e05\u5355.xlsx`, workbook, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
 }
@@ -96,50 +102,69 @@ function renderPrintCanvas(project: BeadProject, options: PrintExportOptions): H
   const usage = summarizeProjectUsage(printProject);
   const cellSize = printProject.width > 100 || printProject.height > 100 ? 18 : printProject.width > 72 || printProject.height > 72 ? 20 : 24;
   const margin = 34;
-  const headerHeight = 54;
   const labelBand = 24;
   const gridWidth = printProject.width * cellSize;
   const gridHeight = printProject.height * cellSize;
   const chipWidth = 92;
   const chipHeight = 30;
   const chipGap = 8;
-  const contentWidth = labelBand + gridWidth + labelBand;
+  const boardWidth = gridWidth + 2 * labelBand;
+  const contentWidth = Math.max(320, boardWidth);
   const chipsPerRow = Math.max(1, Math.floor(contentWidth / (chipWidth + chipGap)));
   const legendRows = Math.max(1, Math.ceil(usage.length / chipsPerRow));
   const legendHeight = legendRows * (chipHeight + chipGap) + 6;
+  const canvas = document.createElement('canvas');
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('Canvas is not available.');
+  const displayName = printDisplayName(options);
+  const summary = `[${printProject.width}x${printProject.height}/${printProject.activeBrand}/${usage.length}\u8272/\u5171${usage.reduce((sum, row) => sum + row.count, 0)}\u9897]`;
+  const title = `${displayName} ${summary}`;
+  const titleFont = '700 26px Arial, "Microsoft YaHei", sans-serif';
+  context.font = titleFont;
+  const titleWidth = context.measureText(title).width;
+  const compact = boardWidth < contentWidth || titleWidth > contentWidth;
+  const headerHeight = compact ? 74 : 54;
   const width = margin * 2 + contentWidth;
   const height = margin + headerHeight + labelBand + gridHeight + labelBand + 24 + legendHeight + margin;
   const scale = resolvePrintScale(width, height);
-  const canvas = document.createElement('canvas');
   canvas.width = Math.ceil(width * scale);
   canvas.height = Math.ceil(height * scale);
-  const context = canvas.getContext('2d');
-  if (!context) throw new Error('Canvas is not available.');
   context.scale(scale, scale);
   context.fillStyle = '#ffffff';
   context.fillRect(0, 0, width, height);
 
-  const gridLeft = margin + labelBand;
+  const gridLeft = (width - gridWidth) / 2;
   const gridTop = margin + headerHeight + labelBand;
-  const displayName = printDisplayName(options);
-  const title = `${displayName} [${printProject.width}x${printProject.height}/${printProject.activeBrand}/${usage.length}\u8272/\u5171${usage.reduce((sum, row) => sum + row.count, 0)}\u9897]`;
   context.fillStyle = '#111827';
-  context.font = '700 26px Arial, "Microsoft YaHei", sans-serif';
+  context.font = compact ? '700 20px Arial, "Microsoft YaHei", sans-serif' : titleFont;
   context.textAlign = 'left';
   context.textBaseline = 'middle';
-  context.fillText(title, margin, margin + 16);
+  context.fillText(compact ? displayName : title, margin, margin + 16, contentWidth);
+  if (compact) {
+    context.font = '600 15px Arial, "Microsoft YaHei", sans-serif';
+    context.fillText(summary, margin, margin + 39, contentWidth);
+  }
   context.fillStyle = '#6b7280';
   context.font = '12px Arial, "Microsoft YaHei", sans-serif';
-  context.fillText('Perler Beads Generator', margin, margin + 40);
+  const credit = 'Perler Beads Generator';
+  const creditY = gridTop - labelBand - 14;
+  context.fillText(credit, margin, creditY);
   if (options.authorName?.trim()) {
+    const author = `Design by ${options.authorName.trim()}`;
+    const authorWidth = contentWidth - context.measureText(credit).width - 16;
     context.textAlign = 'right';
     context.fillStyle = '#4b5563';
     context.font = 'italic 700 18px Arial, "Microsoft YaHei", sans-serif';
-    context.fillText(`Design by ${options.authorName.trim()}`, width - margin, margin + 28);
+    const authorY = compact || titleWidth + context.measureText(author).width + 16 > contentWidth ? creditY : margin + 28;
+    context.fillText(author, width - margin, authorY, authorWidth);
   }
 
   drawCoordinateBands(context, printProject, gridLeft, gridTop, labelBand, cellSize);
 
+  context.font = `700 ${Math.max(8, Math.floor(cellSize * 0.38))}px Arial, sans-serif`;
+  context.textAlign = 'center';
+  context.strokeStyle = 'rgba(107, 114, 128, 0.46)';
+  context.lineWidth = 0.55;
   for (let y = 0; y < printProject.height; y += 1) {
     for (let x = 0; x < printProject.width; x += 1) {
       const left = gridLeft + x * cellSize;
@@ -149,13 +174,8 @@ function renderPrintCanvas(project: BeadProject, options: PrintExportOptions): H
       context.fillRect(left, top, cellSize, cellSize);
       if (options.showColorCodes && color && cellSize >= 18) {
         context.fillStyle = luminance(color.rgb) < 130 ? '#ffffff' : '#111827';
-        context.font = `700 ${Math.max(8, Math.floor(cellSize * 0.38))}px Arial, sans-serif`;
-        context.textAlign = 'center';
-        context.textBaseline = 'middle';
         context.fillText(color.primaryCode, left + cellSize / 2, top + cellSize / 2 + 0.4);
       }
-      context.strokeStyle = 'rgba(107, 114, 128, 0.46)';
-      context.lineWidth = 0.55;
       context.strokeRect(left, top, cellSize, cellSize);
     }
   }
@@ -164,7 +184,9 @@ function renderPrintCanvas(project: BeadProject, options: PrintExportOptions): H
     drawPrintGuideLines(context, printProject, gridLeft, gridTop, cellSize);
   }
   drawOuterGridFrame(context, gridLeft, gridTop, gridWidth, gridHeight);
-  drawUsageLegend(context, usage, margin + labelBand, gridTop + gridHeight + labelBand + 24, contentWidth, chipWidth, chipHeight, chipGap);
+  const legendWidth = Math.min(usage.length, chipsPerRow) * (chipWidth + chipGap) - chipGap;
+  const legendLeft = compact ? (width - legendWidth) / 2 : margin + labelBand;
+  drawUsageLegend(context, usage, legendLeft, gridTop + gridHeight + labelBand + 24, contentWidth, chipWidth, chipHeight, chipGap);
 
   return canvas;
 }
@@ -270,7 +292,7 @@ function drawOuterGridFrame(context: CanvasRenderingContext2D, left: number, top
 
 function drawUsageLegend(
   context: CanvasRenderingContext2D,
-  usage: Array<{ color: NonNullable<ReturnType<typeof getColor>>; count: number }>,
+  usage: ColorCount[],
   left: number,
   top: number,
   width: number,
@@ -308,44 +330,17 @@ function drawUsageLegend(
   context.restore();
 }
 
-function summarizeProjectUsage(project: BeadProject): Array<{ color: NonNullable<ReturnType<typeof getColor>>; count: number }> {
-  const counts = new Map<string, number>();
-  project.cells.forEach((colorId) => {
-    if (!colorId) return;
-    counts.set(colorId, (counts.get(colorId) ?? 0) + 1);
-  });
-  return [...counts.entries()]
-    .flatMap(([colorId, count]) => {
-      const color = getColor(colorId);
-      return color ? [{ color, count }] : [];
-    })
-    .sort((a, b) => b.count - a.count || a.color.primaryCode.localeCompare(b.color.primaryCode));
-}
-
 function printLayerProjects(project: BeadProject, options: PrintExportOptions): Array<{ project: BeadProject; layerName?: string }> {
   const layers = project.layers ?? [];
   const nonEmptyLayers = layers
     .map((layer, index) => ({ layer, index }))
     .filter(({ layer }) => layer.cells.some(Boolean));
-  if (nonEmptyLayers.length <= 1) return [{ project }];
-  return nonEmptyLayers.map(({ layer, index }) => {
-    const layerName = printLayerName(layer, index, options.layerLabelPrefix);
-    const layerCells = normalizeLayerCells(layer.cells, project.width, project.height);
-    const printLayer = {
-      ...layer,
-      visible: true,
-      cells: layerCells,
-    };
-    return {
-      layerName,
-      project: {
-        ...project,
-        cells: layerCells,
-        layers: [printLayer],
-        activeLayerId: printLayer.id,
-      },
-    };
-  });
+  if (nonEmptyLayers.length === 0) return [{ project }];
+  // A single hidden layer still has a printable pattern, even when the composite is empty.
+  return nonEmptyLayers.map(({ layer, index }) => ({
+    layerName: nonEmptyLayers.length > 1 ? printLayerName(layer, index, options.layerLabelPrefix) : undefined,
+    project: { ...project, cells: layer.cells },
+  }));
 }
 
 function printLayerName(layer: BeadLayer, index: number, layerLabelPrefix = '图层'): string {
@@ -354,17 +349,13 @@ function printLayerName(layer: BeadLayer, index: number, layerLabelPrefix = '图
   return custom ? `${fallback}-${custom}` : fallback;
 }
 
-function normalizeLayerCells(cells: Array<string | null>, width: number, height: number): Array<string | null> {
-  const length = width * height;
-  return Array.from({ length }, (_, index) => cells[index] ?? null);
-}
-
+type ColorCount = Pick<UsageRow, 'color' | 'count'>;
 type UsageWorkbookRow = Array<string | number>;
 
 function usageSheetRows(
   project: BeadProject,
   sheetTitle: string,
-  usage: Array<{ color: NonNullable<ReturnType<typeof getColor>>; count: number; packs: number }>,
+  usage: ColorCount[],
 ): UsageWorkbookRow[] {
   const totalBeads = usage.reduce((sum, row) => sum + row.count, 0);
   return [
@@ -383,28 +374,9 @@ function usageSheetRows(
       row.color.name,
       row.color.hex,
       row.count,
-      row.packs,
+      Math.ceil(row.count / project.settings.beadsPerPack),
     ]),
   ];
-}
-
-function summarizeLayerUsage(
-  project: BeadProject,
-  layers: BeadLayer[],
-): Array<{ color: NonNullable<ReturnType<typeof getColor>>; count: number; packs: number }> {
-  const counts = new Map<string, number>();
-  layers.forEach((layer) => {
-    layer.cells.forEach((colorId) => {
-      if (!colorId) return;
-      counts.set(colorId, (counts.get(colorId) ?? 0) + 1);
-    });
-  });
-  return [...counts.entries()]
-    .flatMap(([colorId, count]) => {
-      const color = getColor(colorId);
-      return color ? [{ color, count, packs: Math.ceil(count / project.settings.beadsPerPack) }] : [];
-    })
-    .sort((a, b) => b.count - a.count || a.color.primaryCode.localeCompare(b.color.primaryCode));
 }
 
 function usageLayerSheetName(layer: BeadLayer, index: number): string {
@@ -591,35 +563,28 @@ function escapeXml(value: string): string {
 }
 
 function cropProjectToPattern(project: BeadProject): BeadProject {
-  const occupied = project.cells.flatMap((colorId, index) => (colorId ? [index] : []));
-  if (occupied.length === 0) return project;
-  const xs = occupied.map((index) => index % project.width);
-  const ys = occupied.map((index) => Math.floor(index / project.width));
-  const minX = Math.min(...xs);
-  const maxX = Math.max(...xs);
-  const minY = Math.min(...ys);
-  const maxY = Math.max(...ys);
+  let minX = project.width, minY = project.height, maxX = -1, maxY = -1;
+  project.cells.forEach((colorId, index) => {
+    if (!colorId) return;
+    const x = index % project.width;
+    const y = Math.floor(index / project.width);
+    minX = Math.min(minX, x);
+    maxX = Math.max(maxX, x);
+    minY = Math.min(minY, y);
+    maxY = Math.max(maxY, y);
+  });
+  if (maxX < 0) return project;
   const sourceWidth = maxX - minX + 1;
   const sourceHeight = maxY - minY + 1;
   const width = sourceWidth + 2;
   const height = sourceHeight + 2;
-  const cells: Array<string | null> = Array.from({ length: width * height }, () => null);
+  const cells = new Array<string | null>(width * height).fill(null);
   for (let y = 0; y < sourceHeight; y += 1) {
     for (let x = 0; x < sourceWidth; x += 1) {
       cells[(y + 1) * width + (x + 1)] = project.cells[(minY + y) * project.width + (minX + x)] ?? null;
     }
   }
-  return {
-    ...project,
-    width,
-    height,
-    cells,
-    boardSettings: {
-      ...project.boardSettings,
-      boardWidth: project.boardSettings.boardWidth,
-      boardHeight: project.boardSettings.boardHeight,
-    },
-  };
+  return { ...project, width, height, cells };
 }
 
 function roundRect(context: CanvasRenderingContext2D, x: number, y: number, width: number, height: number, radius: number): void {

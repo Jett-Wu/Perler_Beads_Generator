@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="268" viewBox="0 0 1200 268" role="img" aria-labelledby="title desc">
+  <title id="title">Perler Beads Generator</title>
+  <desc id="desc">An orange tabby, a heart and two sparkles made of fuse beads on a teal pegboard.</desc>
+  <defs>
+    <linearGradient id="field" x2="1" y2=".3">
+      <stop stop-color="#102728"/><stop offset=".56" stop-color="#133735"/><stop offset="1" stop-color="#21514c"/>
+    </linearGradient>
+    <radialGradient id="beam" cx=".76" cy="0" r=".64">
+      <stop stop-color="#8fe1c3" stop-opacity=".21"/><stop offset="1" stop-color="#8fe1c3" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="8" cy="8" r="1" fill="#caffed" opacity=".14"/></pattern>
+    <linearGradient id="fade"><stop offset=".23"/><stop offset=".56" stop-color="white"/></linearGradient>
+    <mask id="screen"><rect width="1200" height="268" fill="url(#fade)"/></mask>
+    <clipPath id="frame"><rect width="1200" height="268" rx="18"/></clipPath>
+    <linearGradient id="glass" x2=".72" y2=".84">
+      <stop stop-color="#45847e"/><stop offset="1" stop-color="#2b5d5b"/>
+    </linearGradient>
+    <linearGradient id="edge" x2=".9" y2="-.3">
+      <stop stop-color="#0d1a20" stop-opacity=".26"/><stop offset=".35" stop-color="#fff" stop-opacity=".03"/><stop offset="1" stop-color="#071622" stop-opacity=".42"/>
+    </linearGradient>
+    <pattern id="pegs" patternUnits="userSpaceOnUse" width="16" height="16">
+      <circle cx="8.3" cy="10" r="3" fill="#162c32" opacity=".38"/>
+      <circle cx="7" cy="7" r="3" fill="#b7e4d9" opacity=".48"/>
+      <circle cx="6.6" cy="6.5" r="2.2" fill="#629a90"/>
+    </pattern>
+    <rect id="board" x="0" y="0" width="464" height="256" rx="14"/>
+    <path id="wall" d="M-7 2.7l3.2 8.4a7.5 7.5 0 0 0 14-5.4L7-2.7Z"/>
+    <g id="bead">
+      <use xlink:href="#wall"/>
+      <use xlink:href="#wall" fill="url(#edge)"/>
+      <circle r="7.4" stroke="#fff" stroke-width=".6" stroke-opacity=".38"/>
+      <circle r="3.25" fill="#141629" opacity=".66"/>
+      <path d="M-3 1a3.3 3.3 0 0 1 6-2" fill="none" stroke="#030f19" stroke-opacity=".6" stroke-width=".9"/>
+    </g>
+    <use id="C18" xlink:href="#bead" fill="#1D3344"/>
+    <use id="A6" xlink:href="#bead" fill="#FEAC4C"/>
+    <use id="F13" xlink:href="#bead" fill="#F35744"/>
+    <use id="H19" xlink:href="#bead" fill="#F6EFE2"/>
+    <use id="F14" xlink:href="#bead" fill="#FFA9AD"/>
+    <use id="F12" xlink:href="#bead" fill="#FD4E6A"/>
+    <use id="A20" xlink:href="#bead" fill="#FFD568"/>
+    <use id="B6" xlink:href="#bead" fill="#65E2A6"/>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1200" height="268" fill="url(#field)"/>
+    <rect width="1200" height="268" fill="url(#beam)"/>
+    <rect width="1200" height="268" fill="url(#dots)" mask="url(#screen)"/>
+    <g transform="translate(47 88) scale(2.3)" fill="none" stroke-width="4.5">
+      <g stroke="#fa815b"><circle cx="20" cy="7" r="4.1"/><circle cx="31.26" cy="13.5" r="4.1"/><circle cx="31.26" cy="26.5" r="4.1"/></g>
+      <g stroke="#ffa36f"><circle cx="20" cy="33" r="4.1"/><circle cx="8.74" cy="26.5" r="4.1"/><circle cx="8.74" cy="13.5" r="4.1"/></g>
+      <circle cx="20" cy="20" r="4.1" stroke="#ffcf60"/>
+    </g>
+    <g font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="66" font-weight="700" letter-spacing="-2.7">
+      <text x="159" y="122" fill="#fff8e9">Perler Beads</text>
+      <text x="159" y="190" fill="#9de6c9">Generator</text>
+    </g>
+    <g transform="matrix(1 .085 -.28 .755 658 16)">
+      <use xlink:href="#board" x="5" y="13" fill="#0b1e22" opacity=".42"/>
+      <use xlink:href="#board" x="3" y="8" fill="#235655" stroke="#76ae9f"/>
+      <use xlink:href="#board" fill="url(#glass)" stroke="#b1e6d3" stroke-width="1.4"/>
+      <rect width="464" height="256" rx="14" fill="url(#pegs)"/>
+      <rect x="3" y="3" width="458" height="250" rx="12" stroke="#ddfff5" stroke-opacity=".27" fill="none"/>
+      <g transform="translate(-3 -8)">
+
+        <g transform="translate(8 24)"><use xlink:href="#C18" x="96"/><use xlink:href="#C18" x="112"/><use xlink:href="#C18" x="304"/><use xlink:href="#C18" x="320"/></g>
+
+        <g transform="translate(8 40)"><use xlink:href="#C18" x="96"/><use xlink:href="#A6" x="112"/><use xlink:href="#C18" x="128"/><use xlink:href="#C18" x="288"/><use xlink:href="#A6" x="304"/><use xlink:href="#C18" x="320"/><use xlink:href="#F12" x="384"/><use xlink:href="#F12" x="416"/></g>
+
+        <g transform="translate(8 56)"><use xlink:href="#C18" x="96"/><use xlink:href="#F14" x="112"/><use xlink:href="#A6" x="128"/><use xlink:href="#C18" x="144"/><use xlink:href="#C18" x="272"/><use xlink:href="#A6" x="288"/><use xlink:href="#F14" x="304"/><use xlink:href="#C18" x="320"/><use xlink:href="#F12" x="368"/><use xlink:href="#F14" x="384"/><use xlink:href="#F12" x="400"/><use xlink:href="#F12" x="416"/><use xlink:href="#F12" x="432"/></g>
+
+        <g transform="translate(8 72)"><use xlink:href="#A20" x="32"/><use xlink:href="#C18" x="96"/><use xlink:href="#F14" x="112"/><use xlink:href="#F14" x="128"/><use xlink:href="#A6" x="144"/><use xlink:href="#C18" x="160"/><use xlink:href="#C18" x="176"/><use xlink:href="#C18" x="192"/><use xlink:href="#C18" x="208"/><use xlink:href="#C18" x="224"/><use xlink:href="#C18" x="240"/><use xlink:href="#C18" x="256"/><use xlink:href="#A6" x="272"/><use xlink:href="#F14" x="288"/><use xlink:href="#F14" x="304"/><use xlink:href="#C18" x="320"/><use xlink:href="#F12" x="368"/><use xlink:href="#F12" x="384"/><use xlink:href="#F12" x="400"/><use xlink:href="#F12" x="416"/><use xlink:href="#F12" x="432"/></g>
+
+        <g transform="translate(8 88)"><use xlink:href="#A20" x="16"/><use xlink:href="#A20" x="32"/><use xlink:href="#A20" x="48"/><use xlink:href="#C18" x="96"/><use xlink:href="#F14" x="112"/><use xlink:href="#A6" x="128"/><use xlink:href="#A6" x="144"/><use xlink:href="#F13" x="160"/><use xlink:href="#A6" x="176"/><use xlink:href="#F13" x="192"/><use xlink:href="#A6" x="208"/><use xlink:href="#F13" x="224"/><use xlink:href="#A6" x="240"/><use xlink:href="#A6" x="256"/><use xlink:href="#F13" x="272"/><use xlink:href="#A6" x="288"/><use xlink:href="#F14" x="304"/><use xlink:href="#C18" x="320"/><use xlink:href="#F12" x="384"/><use xlink:href="#F12" x="400"/><use xlink:href="#F12" x="416"/></g>
+
+        <g transform="translate(8 104)"><use xlink:href="#A20" x="32"/><use xlink:href="#C18" x="80"/><use xlink:href="#A6" x="96"/><use xlink:href="#A6" x="112"/><use xlink:href="#A6" x="128"/><use xlink:href="#A6" x="144"/><use xlink:href="#F13" x="160"/><use xlink:href="#A6" x="176"/><use xlink:href="#H19" x="192"/><use xlink:href="#H19" x="208"/><use xlink:href="#H19" x="224"/><use xlink:href="#A6" x="240"/><use xlink:href="#F13" x="256"/><use xlink:href="#A6" x="272"/><use xlink:href="#A6" x="288"/><use xlink:href="#A6" x="304"/><use xlink:href="#A6" x="320"/><use xlink:href="#C18" x="336"/><use xlink:href="#F12" x="400"/></g>
+
+        <g transform="translate(8 120)"><use xlink:href="#C18" x="80"/><use xlink:href="#A6" x="96"/><use xlink:href="#A6" x="112"/><use xlink:href="#A6" x="128"/><use xlink:href="#A6" x="144"/><use xlink:href="#H19" x="160"/><use xlink:href="#H19" x="176"/><use xlink:href="#H19" x="192"/><use xlink:href="#H19" x="208"/><use xlink:href="#H19" x="224"/><use xlink:href="#H19" x="240"/><use xlink:href="#H19" x="256"/><use xlink:href="#A6" x="272"/><use xlink:href="#A6" x="288"/><use xlink:href="#A6" x="304"/><use xlink:href="#A6" x="320"/><use xlink:href="#C18" x="336"/></g>
+
+        <g transform="translate(8 136)"><use xlink:href="#C18" x="64"/><use xlink:href="#A6" x="80"/><use xlink:href="#A6" x="96"/><use xlink:href="#H19" x="112"/><use xlink:href="#H19" x="128"/><use xlink:href="#H19" x="144"/><use xlink:href="#H19" x="160"/><use xlink:href="#H19" x="176"/><use xlink:href="#H19" x="192"/><use xlink:href="#H19" x="208"/><use xlink:href="#H19" x="224"/><use xlink:href="#H19" x="240"/><use xlink:href="#H19" x="256"/><use xlink:href="#H19" x="272"/><use xlink:href="#H19" x="288"/><use xlink:href="#H19" x="304"/><use xlink:href="#A6" x="320"/><use xlink:href="#A6" x="336"/><use xlink:href="#C18" x="352"/></g>
+
+        <g transform="translate(8 152)"><use xlink:href="#C18" x="64"/><use xlink:href="#A6" x="80"/><use xlink:href="#H19" x="96"/><use xlink:href="#C18" x="112"/><use xlink:href="#C18" x="128"/><use xlink:href="#H19" x="144"/><use xlink:href="#H19" x="160"/><use xlink:href="#H19" x="176"/><use xlink:href="#H19" x="192"/><use xlink:href="#H19" x="208"/><use xlink:href="#H19" x="224"/><use xlink:href="#H19" x="240"/><use xlink:href="#H19" x="256"/><use xlink:href="#H19" x="272"/><use xlink:href="#C18" x="288"/><use xlink:href="#C18" x="304"/><use xlink:href="#H19" x="320"/><use xlink:href="#A6" x="336"/><use xlink:href="#C18" x="352"/></g>
+
+        <g transform="translate(8 168)"><use xlink:href="#C18" x="48"/><use xlink:href="#C18" x="64"/><use xlink:href="#A6" x="80"/><use xlink:href="#H19" x="96"/><use xlink:href="#C18" x="112"/><use xlink:href="#C18" x="128"/><use xlink:href="#H19" x="144"/><use xlink:href="#H19" x="160"/><use xlink:href="#H19" x="176"/><use xlink:href="#H19" x="192"/><use xlink:href="#F14" x="208"/><use xlink:href="#H19" x="224"/><use xlink:href="#H19" x="240"/><use xlink:href="#H19" x="256"/><use xlink:href="#H19" x="272"/><use xlink:href="#C18" x="288"/><use xlink:href="#C18" x="304"/><use xlink:href="#H19" x="320"/><use xlink:href="#A6" x="336"/><use xlink:href="#C18" x="352"/><use xlink:href="#C18" x="368"/><use xlink:href="#B6" x="400"/></g>
+
+        <g transform="translate(8 184)"><use xlink:href="#C18" x="64"/><use xlink:href="#H19" x="80"/><use xlink:href="#F14" x="96"/><use xlink:href="#F14" x="112"/><use xlink:href="#H19" x="128"/><use xlink:href="#H19" x="144"/><use xlink:href="#H19" x="160"/><use xlink:href="#C18" x="176"/><use xlink:href="#H19" x="192"/><use xlink:href="#C18" x="208"/><use xlink:href="#H19" x="224"/><use xlink:href="#C18" x="240"/><use xlink:href="#H19" x="256"/><use xlink:href="#H19" x="272"/><use xlink:href="#H19" x="288"/><use xlink:href="#F14" x="304"/><use xlink:href="#F14" x="320"/><use xlink:href="#H19" x="336"/><use xlink:href="#C18" x="352"/><use xlink:href="#B6" x="384"/><use xlink:href="#B6" x="400"/><use xlink:href="#B6" x="416"/></g>
+
+        <g transform="translate(8 200)"><use xlink:href="#C18" x="48"/><use xlink:href="#C18" x="64"/><use xlink:href="#H19" x="80"/><use xlink:href="#H19" x="96"/><use xlink:href="#H19" x="112"/><use xlink:href="#H19" x="128"/><use xlink:href="#H19" x="144"/><use xlink:href="#H19" x="160"/><use xlink:href="#H19" x="176"/><use xlink:href="#C18" x="192"/><use xlink:href="#H19" x="208"/><use xlink:href="#C18" x="224"/><use xlink:href="#H19" x="240"/><use xlink:href="#H19" x="256"/><use xlink:href="#H19" x="272"/><use xlink:href="#H19" x="288"/><use xlink:href="#H19" x="304"/><use xlink:href="#H19" x="320"/><use xlink:href="#H19" x="336"/><use xlink:href="#C18" x="352"/><use xlink:href="#C18" x="368"/><use xlink:href="#B6" x="400"/></g>
+
+        <g transform="translate(8 216)"><use xlink:href="#C18" x="80"/><use xlink:href="#H19" x="96"/><use xlink:href="#H19" x="112"/><use xlink:href="#H19" x="128"/><use xlink:href="#H19" x="144"/><use xlink:href="#H19" x="160"/><use xlink:href="#H19" x="176"/><use xlink:href="#H19" x="192"/><use xlink:href="#H19" x="208"/><use xlink:href="#H19" x="224"/><use xlink:href="#H19" x="240"/><use xlink:href="#H19" x="256"/><use xlink:href="#H19" x="272"/><use xlink:href="#H19" x="288"/><use xlink:href="#H19" x="304"/><use xlink:href="#H19" x="320"/><use xlink:href="#C18" x="336"/></g>
+
+        <g transform="translate(8 232)"><use xlink:href="#C18" x="96"/><use xlink:href="#C18" x="112"/><use xlink:href="#C18" x="128"/><use xlink:href="#C18" x="144"/><use xlink:href="#C18" x="160"/><use xlink:href="#C18" x="176"/><use xlink:href="#C18" x="192"/><use xlink:href="#C18" x="208"/><use xlink:href="#C18" x="224"/><use xlink:href="#C18" x="240"/><use xlink:href="#C18" x="256"/><use xlink:href="#C18" x="272"/><use xlink:href="#C18" x="288"/><use xlink:href="#C18" x="304"/><use xlink:href="#C18" x="320"/></g>
+      </g>
+    </g>
+    <g transform="matrix(1.16 .1 -.31 .89 0 0)">
+      <use xlink:href="#F12" x="518" y="148"/>
+      <use xlink:href="#H19" x="511" y="180"/>
+      <use xlink:href="#A20" x="533" y="181"/>
+      <use xlink:href="#B6" x="984" y="87"/>
+      <use xlink:href="#A6" x="1005" y="103"/>
+      <use xlink:href="#H19" x="1024" y="93"/>
+    </g>
+  </g>
+</svg>
