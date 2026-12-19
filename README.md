@@ -1,16 +1,19 @@
+<p align="center">
+  <a href="https://jett-wu.github.io/Perler_Beads_Generator/"><strong>在线制作拼豆图纸 · Open the editor ↗</strong><br>https://jett-wu.github.io/Perler_Beads_Generator/</a>
+</p>
+
 <h1 align="center">
-  <img src="docs/perler-beads-banner.svg" width="1200" alt="Perler Beads Generator · 拼豆图纸生成器">
+  <a href="https://jett-wu.github.io/Perler_Beads_Generator/"><img src="docs/perler-beads-banner.svg" width="1200" alt="Perler Beads Generator · 拼豆图纸生成器"></a>
 </h1>
 
 <p align="center">
   <strong>把照片和插画变成拼豆图纸，选好色号，照着一行行拼。</strong><br>
-  <a href="https://jett-wu.github.io/Perler_Beads_Generator/"><strong>在线制作</strong></a> ·
   <a href="#试拼横幅里的橘猫">试拼橘猫</a> ·
   <a href="#本地运行">本地运行</a> ·
   <a href="#english">English</a>
 </p>
 
-拖入一张图片，选择「卡通」或「写实」，再调整宽度和色数。也可以从[空白画布](docs/blank-workspace.png)开始手绘。图片转换、编辑和导出都在浏览器本地完成，无需注册，图片不会上传。
+拖入图片即可生成图纸。「卡通」自动识别白底，「写实」默认保留背景。想少备几种豆子，可以调低色数上限。也可以从[空白画布](docs/blank-workspace.png)开始手绘。图片转换、编辑和导出都在浏览器本地完成，无需注册，图片不会上传。
 
 <p align="center">
   <a href="docs/cartoon-workspace.png"><picture>
@@ -78,7 +81,7 @@ npm run dev -- 4173
 
 [Open the editor](https://jett-wu.github.io/Perler_Beads_Generator/) · [Try the tabby](docs/tabby.json) · [Printable chart](docs/tabby-pattern.png) · [Local development](#local-development)
 
-Drop or paste an image, choose **Cartoon** or **Realistic**, and set the width and color limit. You can also draw from scratch. Your browser handles conversion, editing and export locally. No account or image upload is required.
+Drop or paste an image to generate a pattern. **Cartoon** detects white backgrounds automatically. **Realistic** keeps the background by default. Lower the color limit to use fewer bead colors, or start with a blank canvas. Your browser handles conversion, editing and export locally. No account or image upload is required.
 
 <p align="center">
   <a href="docs/realistic-workspace.png"><img src="docs/realistic-workspace.png" width="1100" alt="Dark editor with a 78 × 62 portrait, a rotating 3D preview and the MARD palette"></a><br>

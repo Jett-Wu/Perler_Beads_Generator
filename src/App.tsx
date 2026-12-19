@@ -121,13 +121,14 @@ const ui: Record<Language, any> = {
         uploadImage: '选择图片',
         width: '宽度',
         colors: '色数上限',
-        colorsHint: '生成时使用的拼豆颜色数量上限；数值越低越简洁，越高越细腻。',
+        colorsHint: '上限越低，用色越少。相近颜色会自动合并，实际用色可能少于上限。',
         generationStyle: '生成风格',
         generationStyleCartoon: '卡通',
         generationStyleRealistic: '写实',
         tolerance: '容差',
-        toleranceHint: '容差越大，越多接近背景色的像素会被去除；容差越小，边缘保留越多。',
+        toleranceHint: '从图片边缘去除相近底色。容差越大，去除范围越广。',
         background: '背景',
+        autoBackground: { cartoon: '自动识别白底', realistic: '自动保留背景' },
         keepBackground: '保留背景',
         removeWhite: '去除背景',
         preparingPattern: '正在生成图案',
@@ -355,13 +356,14 @@ const ui: Record<Language, any> = {
         uploadImage: 'Choose image',
         width: 'Width',
         colors: 'Color limit',
-        colorsHint: 'Maximum bead colors used in generation; lower is simpler, higher keeps more detail.',
+        colorsHint: 'Lower the limit for fewer colors. Similar shades may merge, so the pattern can use fewer colors than the limit.',
         generationStyle: 'Style',
         generationStyleCartoon: 'Cartoon',
         generationStyleRealistic: 'Realistic',
         tolerance: 'Tolerance',
-        toleranceHint: 'Higher tolerance removes more pixels close to the background color; lower tolerance keeps more edge detail.',
+        toleranceHint: 'Remove similar colors from the edges. Higher tolerance removes more.',
         background: 'Background',
+        autoBackground: { cartoon: 'Auto · Detect white', realistic: 'Auto · Keep' },
         keepBackground: 'Keep',
         removeWhite: 'Remove',
         preparingPattern: 'Generating pattern',
@@ -543,7 +545,7 @@ const defaultImportSettings = {
   width: 52,
   maxColors: 24,
   generationStyle: 'cartoon' as GenerationStyle,
-  backgroundMode: 'keep' as BackgroundMode,
+  backgroundMode: 'auto' as BackgroundMode,
   tolerance: 32,
   speckleReduction: 0,
 };
@@ -1247,7 +1249,7 @@ export default function App() {
       return true;
     }
     try {
-      const { imageFileToBeads } = await import('./imageToBeads.js');
+      const { imageFileToBeads, checkImageSize } = await import('./imageToBeads.js');
       if (cancelled()) return;
       if (changed()) return;
       const result = await imageFileToBeads(pendingFile, {
@@ -1261,9 +1263,10 @@ export default function App() {
         speckleReduction: defaultImportSettings.speckleReduction,
       });
       if (cancelled() || changed()) return;
-      commitHistory();
       const nextWidth = Math.max(project.width, result.width);
       const nextHeight = Math.max(project.height, result.height);
+      checkImageSize(nextWidth, nextHeight);
+      commitHistory();
       const cells = resizeCells(result.cells, result.width, result.height, nextWidth, nextHeight);
       setSourceCells(cells);
       const nextLayers = layers.map((layer) => layer.id === activeLayer.id
@@ -1280,7 +1283,9 @@ export default function App() {
       setNotice('');
     } catch (error) {
       if (cancelled()) return;
-      setNotice(error instanceof Error ? error.message : 'Could not generate this image.');
+      setNotice(error instanceof RangeError && language === 'zh'
+        ? '图片过长，请减小生成宽度或裁剪图片。'
+        : error instanceof Error ? error.message : 'Could not generate this image.');
     } finally {
       if (!cancelled()) setIsGenerating(false);
     }
@@ -1931,6 +1936,7 @@ export default function App() {
             <label className="stacked-field image-background-field">
               <span>{text.background}</span>
               <select aria-label="Background handling" value={backgroundMode} onChange={(event) => setBackgroundMode(event.target.value as BackgroundMode)}>
+                <option value="auto">{text.autoBackground[generationStyle]}</option>
                 <option value="keep">{text.keepBackground}</option>
                 <option value="remove-white">{text.removeWhite}</option>
               </select>

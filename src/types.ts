@@ -81,7 +81,7 @@ export type UsageRow = {
   packs: number;
 };
 
-export type BackgroundMode = 'keep' | 'remove-white';
+export type BackgroundMode = 'auto' | 'keep' | 'remove-white';
 export type GenerationStyle = 'cartoon' | 'realistic';
 
 export type ConvertOptions = {

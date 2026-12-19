@@ -1,73 +1,44 @@
-import { colorDistance, nearestPaletteColor, palette } from './palette';
-import type { ConvertOptions, ConvertResult, GenerationStyle, PaletteColor } from './types';
+import { palette } from './palette';
+import type { ConvertOptions, ConvertResult } from './types';
 
-type StyleProfile = {
-  sampleSide: number;
-  backgroundThreshold: number;
-  dominanceThreshold: number;
-  candidateTargetRatio: number;
-  candidateDistanceFactor: number;
-  postStrengthBias: number;
-  useAverageFallback: boolean;
-};
+type Tone = { l: number; a: number; b: number; weight: number };
+type Swatch = Tone & { id: string };
+type Bead = Swatch | null;
 
-type SampledCell = {
-  samples: Uint32Array;
-  average: [number, number, number] | null;
-};
-
-const styleProfiles: Record<GenerationStyle, StyleProfile> = {
-  cartoon: {
-    sampleSide: 7,
-    backgroundThreshold: 0.72,
-    dominanceThreshold: 0.34,
-    candidateTargetRatio: 0.58,
-    candidateDistanceFactor: 1.35,
-    postStrengthBias: 1,
-    useAverageFallback: false,
-  },
-  realistic: {
-    sampleSide: 5,
-    backgroundThreshold: 0.58,
-    dominanceThreshold: 0.26,
-    candidateTargetRatio: 0.95,
-    candidateDistanceFactor: 0.65,
-    postStrengthBias: -1,
-    useAverageFallback: true,
-  },
-};
+// Check both the sampled layer and the canvas it will share with other layers.
+export function checkImageSize(width: number, height: number) {
+  if (width * height > 131_072) throw new RangeError('Image too tall. Reduce the output width or crop the image.');
+}
 
 export async function imageFileToBeads(file: File, options: ConvertOptions): Promise<ConvertResult> {
   const image = await loadImage(file);
   const width = Math.max(1, Math.round(options.width));
-  const height = Math.max(1, Math.round((image.naturalHeight / image.naturalWidth) * width));
-  const sourceWidth = Math.max(1, image.naturalWidth);
-  const sourceHeight = Math.max(1, image.naturalHeight);
-  const canvas = document.createElement('canvas');
-  canvas.width = sourceWidth;
-  canvas.height = sourceHeight;
-  const context = canvas.getContext('2d', { willReadFrequently: true });
-  if (!context) throw new Error('Canvas is not available.');
-  context.imageSmoothingEnabled = true;
-  context.drawImage(image, 0, 0, sourceWidth, sourceHeight);
-  const data = context.getImageData(0, 0, sourceWidth, sourceHeight).data;
-  canvas.width = 0;
-  const activePalette = options.palette ?? palette;
-  const profile = styleProfiles[options.generationStyle ?? 'cartoon'];
-  const requestedSpeckleStrength = options.speckleReduction ?? 0;
-  const speckleStrength = requestedSpeckleStrength > 0 ? clampStrength(requestedSpeckleStrength + profile.postStrengthBias) : 0;
-  const backgroundColor = estimateBackgroundColor(data, sourceWidth, sourceHeight);
-  const sampledCells = sampleGridCells(data, sourceWidth, sourceHeight, width, height, options, backgroundColor, profile, speckleStrength);
-  const ranked = rankPaletteColors(sampledCells, options, activePalette);
-  const candidates = selectCandidateColors(ranked, Math.max(2, options.maxColors), activePalette, speckleStrength, profile);
-  const match = paletteMatcher(candidates);
-  const cells = sampledCells.map((cell) => chooseCellColor(cell, candidates, profile, match));
+  const height = Math.max(1, Math.round(image.naturalHeight * width / image.naturalWidth));
+  checkImageSize(width, height);
+  const cartoon = options.generationStyle !== 'realistic';
+  const side = cartoon ? 7 : 5;
+  const samples = sampleImage(image, width * side, height * side, options.backgroundMode === 'keep');
+  const remove = options.backgroundMode === 'remove-white' || (options.backgroundMode === 'auto' && cartoon);
+  const whiteBackdrop = remove && removeExterior(samples, width * side, height * side, options, cartoon);
 
-  const mergedCells = mergeSimilarColors(cells, speckleStrength, candidates);
-  const compactCells = reduceTinyRegions(mergedCells, width, height, speckleStrength, candidates);
-  const reducedCells = reduceSpeckles(compactCells, width, height, speckleStrength, candidates);
-  const beads = reducedCells.filter(Boolean);
-  return { width, height, cells: reducedCells, colorsUsed: new Set(beads).size, totalBeads: beads.length };
+  const active = options.palette?.length ? options.palette : palette;
+  const hasWhite = active.some(c => c.id === 'mard-h2');
+  const exact = new Map<number, Swatch>();
+  for (const { id, rgb: [r, g, b] } of active) {
+    // Use the everyday white (H2) even when the extended palette includes pure white T1.
+    if (hasWhite && id === 'mard-t1') continue;
+    const key = r << 16 | g << 8 | b;
+    if (!exact.has(key)) exact.set(key, { id, ...oklab(r, g, b) });
+  }
+  const colors = [...exact.values()];
+  const { tones, ink } = sampleCells(samples, width, height, side, cartoon, exact);
+  const candidates = selectPalette(tones, colors, Math.max(1, options.maxColors), cartoon);
+  const beads = tones.map(tone => tone && nearest(tone, candidates));
+  smooth(beads, tones, width, options.speckleReduction);
+  if (cartoon) closeOutlines(beads, width, ink, side * side, exact, whiteBackdrop);
+  const cells = beads.map(bead => bead?.id ?? null);
+  const used = cells.filter(Boolean);
+  return { width, height, cells, colorsUsed: new Set(used).size, totalBeads: used.length };
 }
 
 function loadImage(file: File): Promise<HTMLImageElement> {
@@ -86,535 +57,483 @@ function loadImage(file: File): Promise<HTMLImageElement> {
   });
 }
 
-function sampleGridCells(
-  data: Uint8ClampedArray,
-  sourceWidth: number,
-  sourceHeight: number,
-  width: number,
-  height: number,
-  options: ConvertOptions,
-  detectedBackgroundColor: [number, number, number],
-  profile: StyleProfile,
-  speckleStrength: number,
-): SampledCell[] {
-  const cells: SampledCell[] = [];
-  const totalSamples = profile.sampleSide * profile.sampleSide;
-  // Store each RGB triplet as one exact 24-bit value, shared by both matching passes.
-  const samples = new Uint32Array(width * height * totalSamples);
-  let offset = 0;
-  for (let y = 0; y < height; y += 1) {
-    for (let x = 0; x < width; x += 1) {
-      const start = offset;
-      let r = 0;
-      let g = 0;
-      let b = 0;
-
-      for (let sy = 0; sy < profile.sampleSide; sy += 1) {
-        for (let sx = 0; sx < profile.sampleSide; sx += 1) {
-          const sourceX = Math.min(
-            sourceWidth - 1,
-            Math.max(0, Math.floor(((x + (sx + 0.5) / profile.sampleSide) / width) * sourceWidth)),
-          );
-          const sourceY = Math.min(
-            sourceHeight - 1,
-            Math.max(0, Math.floor(((y + (sy + 0.5) / profile.sampleSide) / height) * sourceHeight)),
-          );
-          const index = (sourceY * sourceWidth + sourceX) * 4;
-          const alpha = data[index + 3];
-          const rgb: [number, number, number] = [data[index], data[index + 1], data[index + 2]];
-          if (isBackgroundSample(alpha, rgb, options, detectedBackgroundColor)) continue;
-          const simplified = simplifySourceRgb(rgb, speckleStrength);
-          samples[offset++] = (simplified[0] << 16) | (simplified[1] << 8) | simplified[2];
-          r += simplified[0];
-          g += simplified[1];
-          b += simplified[2];
-        }
-      }
-
-      const count = offset - start;
-      if ((totalSamples - count) / totalSamples >= profile.backgroundThreshold) offset = start;
-      cells.push({
-        samples: samples.subarray(start, offset),
-        average: profile.useAverageFallback && offset > start
-          ? [Math.round(r / count), Math.round(g / count), Math.round(b / count)]
-          : null,
-      });
+// Keep a regular subgrid so thin outlines survive until after background removal.
+function sampleImage(image: HTMLImageElement, width: number, height: number, keep: boolean) {
+  const canvas = document.createElement('canvas');
+  const { naturalWidth, naturalHeight } = image;
+  const scale = Math.min(1, 8192 / Math.max(naturalWidth, naturalHeight),
+    Math.sqrt(8_388_608 / (naturalWidth * naturalHeight)));
+  const w = canvas.width = Math.max(1, Math.round(naturalWidth * scale));
+  const h = canvas.height = Math.max(1, Math.round(naturalHeight * scale));
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) throw new Error('Canvas is not available.');
+  ctx.drawImage(image, 0, 0, w, h);
+  const { data } = ctx.getImageData(0, 0, w, h);
+  canvas.width = 0;
+  const samples = new Int32Array(width * height);
+  let alphaSum = 0, visible = 0;
+  for (let y = 0; y < height; y++) {
+    const row = Math.floor((y + .5) * h / height) * w;
+    for (let x = 0; x < width; x++) {
+      const i = (row + Math.floor((x + .5) * w / width)) * 4;
+      const alpha = data[i + 3];
+      if (alpha) visible++;
+      alphaSum += alpha;
+      samples[y * width + x] = alpha << 24 | data[i] << 16 | data[i + 1] << 8 | data[i + 2];
     }
   }
-  return cells;
-}
-
-function paletteMatcher(colors: PaletteColor[]) {
-  const cache = new Map<number, PaletteColor>();
-  return (rgb: number) => {
-    const cached = cache.get(rgb);
-    if (cached) return cached;
-    const color = nearestPaletteColor([rgb >> 16, (rgb >> 8) & 255, rgb & 255], colors);
-    // Keep memory bounded even for photographs with many distinct colors.
-    if (cache.size < 32768) cache.set(rgb, color);
-    return color;
-  };
-}
-
-function rankPaletteColors(
-  sampledCells: SampledCell[],
-  options: ConvertOptions,
-  activePalette: PaletteColor[],
-): Array<{ color: PaletteColor; count: number; score: number }> {
-  const counts = new Map<string, { color: PaletteColor; count: number }>();
-  const match = paletteMatcher(activePalette);
-  let total = 0;
-  sampledCells.forEach((cell) => {
-    cell.samples.forEach((rgb) => {
-      total += 1;
-      const color = match(rgb);
-      const bucket = counts.get(color.id) ?? { color, count: 0 };
-      bucket.count += 1;
-      counts.set(color.id, bucket);
-    });
-  });
-  const rows = [...counts.values()]
-    .map((entry) => {
-      const chroma = colorChroma(entry.color.rgb);
-      const share = total > 0 ? entry.count / total : 0;
-      const lightness = luminance(entry.color.rgb);
-      const accentBoost = chroma > 48 ? 2.25 : chroma > 28 ? 1.4 : 1;
-      const minorityAccentBoost = chroma > 58 && share < 0.018 ? 2.45 : 1;
-      const darkLineBoost = lightness < 48 ? 1.55 : 1;
-      const lightNeutralPenalty = lightness > 210 && chroma < 22 ? 0.82 : 1;
-      return {
-        ...entry,
-        score: entry.count * accentBoost * minorityAccentBoost * darkLineBoost * lightNeutralPenalty,
-      };
-    })
-    .sort((a, b) => b.score - a.score || b.count - a.count);
-  return rows.length > 0
-    ? rows
-    : activePalette.slice(0, options.maxColors).map((color) => ({ color, count: 1, score: 1 }));
-}
-
-function selectCandidateColors(
-  ranked: Array<{ color: PaletteColor; count: number; score: number }>,
-  maxColors: number,
-  activePalette: PaletteColor[],
-  strength: number,
-  profile: StyleProfile,
-): PaletteColor[] {
-  const level = Math.max(0, Math.min(4, Math.round(strength)));
-  const selected: PaletteColor[] = [];
-  const selectedIds = new Set<string>();
-  const add = (color: PaletteColor, allowSimilar = false) => {
-    if (selectedIds.has(color.id) || selected.length >= maxColors) return false;
-    if (!allowSimilar && selected.length > 0) {
-      const chroma = colorChroma(color.rgb);
-      const baseThreshold = luminance(color.rgb) < 48 || chroma > 58 ? 18 : 34;
-      const threshold = (baseThreshold + level * (chroma > 58 ? 3 : 7)) * profile.candidateDistanceFactor;
-      const nearestDistance = Math.min(...selected.map((item) => colorDistance(color.rgb, item.rgb)));
-      if (nearestDistance < threshold) return false;
-    }
-    selected.push(color);
-    selectedIds.add(color.id);
-    return true;
-  };
-
-  const chooseDiverseUntil = (targetCount: number) => {
-    while (selected.length < Math.min(maxColors, targetCount)) {
-      const choices = ranked
-        .filter((entry) => !selectedIds.has(entry.color.id))
-        .map((entry) => ({
-          entry,
-          diversityScore: candidateDiversityScore(entry, selected),
-        }))
-        .sort((a, b) => b.diversityScore - a.diversityScore);
-      const added = choices.some((choice) => add(choice.entry.color));
-      if (!added) break;
-    }
-  };
-
-  const sortedByCount = [...ranked].sort((a, b) => b.count - a.count);
-  sortedByCount.forEach((entry) => {
-    if (selected.length < Math.ceil(maxColors * 0.28)) add(entry.color);
-  });
-
-  const protectedFeatureSlots = Math.max(2, Math.ceil(maxColors * (profile.useAverageFallback ? 0.28 : 0.22)));
-  const featureCandidates = ranked
-    .filter((entry) => isFeatureColor(entry.color, entry.count, ranked))
-    .map((entry) => ({
-      entry,
-      featureScore: featureColorScore(entry, selected),
-    }))
-    .sort((a, b) => b.featureScore - a.featureScore);
-
-  featureCandidates.forEach((choice) => {
-    if (selected.length < maxColors && selected.filter((color) => isFeaturePaletteColor(color)).length < protectedFeatureSlots) {
-      add(choice.entry.color, shouldAllowFeatureSimilarity(choice.entry.color, selected));
-    }
-  });
-
-  ranked
-    .filter((entry) => isFeaturePaletteColor(entry.color))
-    .forEach((entry) => add(entry.color, shouldAllowFeatureSimilarity(entry.color, selected)));
-  chooseDiverseUntil(Math.ceil(maxColors * profile.candidateTargetRatio));
-  ranked.forEach((entry) => add(entry.color));
-  if (profile.useAverageFallback || selected.length < Math.min(6, maxColors)) {
-    ranked.forEach((entry) => add(entry.color, true));
+  // Compare shadows to the average visible opacity so a few opaque pixels
+  // don't erase a translucent subject. Keep mode retains faint details.
+  const minAlpha = Math.min(keep ? 24 : 255, Math.max(1, .375 * alphaSum / Math.max(1, visible)));
+  for (let i = 0; i < samples.length; i++) {
+    samples[i] = (samples[i] >>> 24) < minAlpha ? -1 : samples[i] & 0xffffff;
   }
-
-  return selected.length > 0 ? selected : activePalette.slice(0, maxColors);
+  return samples;
 }
 
-function isFeatureColor(
-  color: PaletteColor,
-  count: number,
-  ranked: Array<{ color: PaletteColor; count: number; score: number }>,
-): boolean {
-  const maxCount = Math.max(1, ranked[0]?.count ?? 1);
-  const shareOfLargest = count / maxCount;
-  const chroma = colorChroma(color.rgb);
-  const lightness = luminance(color.rgb);
-  if (chroma > 70 && shareOfLargest > 0.002) return true;
-  if (chroma > 52 && shareOfLargest > 0.006) return true;
-  if (lightness < 36 && shareOfLargest > 0.003) return true;
-  return false;
-}
-
-function isFeaturePaletteColor(color: PaletteColor): boolean {
-  return colorChroma(color.rgb) > 48 || luminance(color.rgb) < 45;
-}
-
-function shouldAllowFeatureSimilarity(color: PaletteColor, selected: PaletteColor[]): boolean {
-  if (selected.length === 0) return false;
-  const nearestDistance = Math.min(...selected.map((item) => colorDistance(color.rgb, item.rgb)));
-  const chroma = colorChroma(color.rgb);
-  return chroma > 68 && nearestDistance > 14;
-}
-
-function featureColorScore(
-  entry: { color: PaletteColor; count: number; score: number },
-  selected: PaletteColor[],
-): number {
-  const chroma = colorChroma(entry.color.rgb);
-  const lightness = luminance(entry.color.rgb);
-  const selectedDistance = selected.length > 0 ? Math.min(...selected.map((color) => colorDistance(entry.color.rgb, color.rgb))) : 90;
-  const saturationBoost = 1 + Math.min(3.2, chroma / 34);
-  const contrastBoost = lightness < 42 ? 1.8 : 1;
-  const differenceBoost = Math.max(0.8, Math.min(4.5, selectedDistance / 22));
-  return Math.sqrt(Math.max(1, entry.count)) * saturationBoost * contrastBoost * differenceBoost;
-}
-
-function candidateDiversityScore(
-  entry: { color: PaletteColor; count: number; score: number },
-  selected: PaletteColor[],
-): number {
-  if (selected.length === 0) return entry.score;
-  const distance = Math.min(...selected.map((color) => colorDistance(entry.color.rgb, color.rgb)));
-  const chroma = colorChroma(entry.color.rgb);
-  const lightness = luminance(entry.color.rgb);
-  const distinctBoost = Math.max(0.35, Math.min(5.4, (distance / 26) ** 1.55));
-  const featureBoost = chroma > 58 || lightness < 48 ? 2.15 : chroma > 34 ? 1.36 : 1;
-  const countSignal = Math.sqrt(Math.max(1, entry.count));
-  return countSignal * distinctBoost * featureBoost;
-}
-
-function chooseCellColor(cell: SampledCell, candidates: PaletteColor[], profile: StyleProfile, match: ReturnType<typeof paletteMatcher>): string | null {
-  if (cell.samples.length === 0) return null;
-  const counts = new Map<string, { color: PaletteColor; count: number }>();
-  cell.samples.forEach((rgb) => {
-    const color = match(rgb);
-    const bucket = counts.get(color.id) ?? { color, count: 0 };
-    bucket.count += 1;
-    counts.set(color.id, bucket);
-  });
-  const ranked = [...counts.values()].sort((a, b) => b.count - a.count);
-  const primary = ranked[0];
-  if (!primary) return null;
-  const primaryShare = primary.count / cell.samples.length;
-  if (primaryShare >= profile.dominanceThreshold || !profile.useAverageFallback || !cell.average) {
-    return primary.color.id;
+function borderColor(samples: Int32Array, w: number, h: number, auto: boolean) {
+  const buckets = new Map<number, { count: number; r: number; g: number; b: number }>();
+  let best;
+  let opaque = 0;
+  function add(rgb: number) {
+    if (rgb < 0) return;
+    opaque++;
+    const key = rgb & 0xf0f0f0;
+    const bin = buckets.get(key) ?? { count: 0, r: 0, g: 0, b: 0 };
+    bin.count++;
+    bin.r += rgb >> 16;
+    bin.g += rgb >> 8 & 255;
+    bin.b += rgb & 255;
+    buckets.set(key, bin);
   }
-  return nearestPaletteColor(cell.average, candidates).id;
+  for (let x = 0; x < w; x++) {
+    add(samples[x]);
+    add(samples[(h - 1) * w + x]);
+  }
+  for (let y = 0; y < h; y++) {
+    add(samples[y * w]);
+    add(samples[y * w + w - 1]);
+  }
+  for (const bin of buckets.values()) if (!best || bin.count > best.count) best = bin;
+  if (!best || opaque < .5 * (w + h)) return null;
+  const { count, r, g, b } = best;
+  if (auto && (count < .82 * opaque || Math.min(r, g, b) < 247 * count)) return null;
+  return [r, g, b].map(c => Math.round(c / count));
 }
 
-function reduceSpeckles(
-  cells: Array<string | null>,
-  width: number,
-  height: number,
-  strength: number,
-  candidates: PaletteColor[],
-): Array<string | null> {
-  const iterations = Math.max(0, Math.min(4, Math.round(strength)));
-  if (iterations === 0) return cells;
-  const colorMap = new Map(candidates.map((color) => [color.id, color]));
-  let next = cells.slice();
-  for (let pass = 0; pass < iterations; pass += 1) {
-    const current = next;
-    next = current.slice();
-    for (let y = 0; y < height; y += 1) {
-      for (let x = 0; x < width; x += 1) {
-        const index = y * width + x;
-        const colorId = current[index];
-        if (!colorId) continue;
-        const neighbors = neighborColorIds(current, width, height, x, y);
-        const sameCount = neighbors.filter((item) => item === colorId).length;
-        const majority = majorityColor(neighbors);
-        if (!majority.colorId) continue;
-        if (!areSimilarColors(colorMap.get(colorId), colorMap.get(majority.colorId), strength, false)) continue;
-        const requiredMajority = iterations >= 4 ? (pass === 0 ? 3 : 4) : pass === 0 ? 4 : 5;
-        const sameLimit = iterations >= 4 ? (pass === 0 ? 2 : 1) : pass === 0 ? 1 : 0;
-        if (sameCount <= sameLimit && majority.count >= requiredMajority) {
-          next[index] = majority.colorId;
-        }
+// Square dilation in two linear passes, independent of the gap size.
+function expand(mask: Uint8Array, w: number, h: number, radius: number) {
+  const tmp = new Uint8Array(mask.length);
+  function pass(src: Uint8Array, dest: Uint8Array, size: number, step: number) {
+    const lines = mask.length / size;
+    for (let j = 0; j < lines; j++) {
+      const start = step === 1 ? j * size : j;
+      let last = -radius - 1;
+      for (let i = 0; i < size + radius; i++) {
+        if (i < size && src[start + i * step]) last = i;
+        if (i >= radius) dest[start + (i - radius) * step] = +(i - last <= radius * 2);
       }
     }
   }
-  return next;
+  pass(mask, tmp, w, 1);
+  pass(tmp, mask, h, w);
 }
 
-function reduceTinyRegions(
-  cells: Array<string | null>,
-  width: number,
-  height: number,
-  strength: number,
-  candidates: PaletteColor[],
-): Array<string | null> {
-  const level = Math.max(0, Math.min(4, Math.round(strength)));
-  const maxRegionSize = [0, 1, 2, 5, 9][level];
-  if (maxRegionSize <= 0) return cells;
-  const colorMap = new Map(candidates.map((color) => [color.id, color]));
-  const next = cells.slice();
-  const visited = new Uint8Array(cells.length);
-  const offsets = [
-    [1, 0],
-    [-1, 0],
-    [0, 1],
-    [0, -1],
-  ] as const;
+// A pale flat fill repeats across neighboring samples. JPEG noise rarely does.
+function flatFill(samples: Int32Array, i: number, w: number) {
+  if (i % w === 0 || i % w === w - 1) return false;
+  const key = samples[i] & 0xfcfcfc;
+  return (samples[i - 1] & 0xfcfcfc) === key && (samples[i + 1] & 0xfcfcfc) === key &&
+    (samples[i - w] & 0xfcfcfc) === key && (samples[i + w] & 0xfcfcfc) === key;
+}
 
-  for (let start = 0; start < cells.length; start += 1) {
-    const colorId = cells[start];
-    if (!colorId || visited[start]) continue;
-    const region: number[] = [];
-    const borderCounts = new Map<string, number>();
-    const queue = [start];
-    visited[start] = 1;
-
-    for (let cursor = 0; cursor < queue.length; cursor += 1) {
-      const index = queue[cursor];
-      region.push(index);
-      const x = index % width;
-      const y = Math.floor(index / width);
-      offsets.forEach(([dx, dy]) => {
-        const nx = x + dx;
-        const ny = y + dy;
-        if (nx < 0 || ny < 0 || nx >= width || ny >= height) return;
-        const neighborIndex = ny * width + nx;
-        const neighborColorId = cells[neighborIndex];
-        if (neighborColorId === colorId && !visited[neighborIndex]) {
-          visited[neighborIndex] = 1;
-          queue.push(neighborIndex);
-          return;
-        }
-        if (neighborColorId && neighborColorId !== colorId) {
-          borderCounts.set(neighborColorId, (borderCounts.get(neighborColorId) ?? 0) + 1);
-        }
-      });
+function removeExterior(samples: Int32Array, w: number, h: number, options: ConvertOptions, cartoon: boolean) {
+  const auto = options.backgroundMode === 'auto';
+  const bg = borderColor(samples, w, h, auto);
+  if (!bg) return false;
+  const threshold = (auto ? 32 : options.tolerance) ** 2;
+  const mask = new Uint8Array(samples.length);
+  let foreground = 0;
+  let transparent = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const rgb = samples[i];
+    if (rgb < 0) {
+      transparent++;
+      continue;
     }
-
-    if (region.length > maxRegionSize || borderCounts.size === 0) continue;
-    const replacement = [...borderCounts.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .find(([neighborColorId]) =>
-        areSimilarColors(colorMap.get(colorId), colorMap.get(neighborColorId), strength, true),
-      )?.[0];
-    if (!replacement) continue;
-    region.forEach((index) => {
-      next[index] = replacement;
-    });
+    const distance = ((rgb >> 16) - bg[0]) ** 2 + ((rgb >> 8 & 255) - bg[1]) ** 2 + ((rgb & 255) - bg[2]) ** 2;
+    if (distance > threshold || (auto && distance > 12 ** 2 && flatFill(samples, i, w))) {
+      mask[i] = 1;
+      foreground++;
+    }
   }
+  // Some exports have a single transparent row or column. Respect larger cutouts.
+  if (auto && (transparent > mask.length * .01 || foreground < mask.length * .005)) return false;
 
-  return next;
+  // Seal pen lifts for the flood only. Never draw new beads into a transparent area.
+  const radius = cartoon ? Math.min(8, Math.ceil(Math.min(w, h) / 165)) : 0;
+  const original = radius ? mask.slice() : mask;
+  if (radius) expand(mask, w, h, radius);
+  const queue = new Int32Array(samples.length);
+  let end = 0;
+  function visit(i: number) {
+    if (mask[i] !== 0) return;
+    mask[i] = 2;
+    queue[end++] = i;
+  }
+  for (let x = 0; x < w; x++) {
+    visit(x);
+    visit(mask.length - w + x);
+  }
+  for (let y = 0; y < mask.length; y += w) {
+    visit(y);
+    visit(y + w - 1);
+  }
+  for (let head = 0; head < end; head++) {
+    const i = queue[head];
+    if (i % w) visit(i - 1);
+    if (i % w < w - 1) visit(i + 1);
+    visit(i - w);
+    visit(i + w);
+  }
+  if (radius) {
+    for (let i = 0; i < mask.length; i++) mask[i] = +(mask[i] === 2);
+    expand(mask, w, h, radius);
+  }
+  for (let i = 0; i < mask.length; i++) {
+    if (radius ? mask[i] && !original[i] : mask[i] === 2) samples[i] = -1;
+  }
+  return Math.min(...bg) >= 247 && threshold >= 16 ** 2 && transparent <= mask.length * .01;
 }
 
-function mergeSimilarColors(
-  cells: Array<string | null>,
-  strength: number,
-  candidates: PaletteColor[],
-): Array<string | null> {
-  const level = Math.max(0, Math.min(4, Math.round(strength)));
-  if (level === 0) return cells;
-  const colorMap = new Map(candidates.map((color) => [color.id, color]));
-  const counts = new Map<string, number>();
-  cells.forEach((colorId) => {
-    if (!colorId) return;
-    counts.set(colorId, (counts.get(colorId) ?? 0) + 1);
-  });
-  const rows = [...counts.entries()]
-    .flatMap(([colorId, count]) => {
-      const color = colorMap.get(colorId);
-      return color ? [{ colorId, color, count }] : [];
-    })
-    .sort((a, b) => b.count - a.count);
-  const total = rows.reduce((sum, row) => sum + row.count, 0);
-  const replacements = new Map<string, string>();
+function colorBin(rgb: number) {
+  return (rgb >> 15 & 448) | (rgb >> 10 & 56) | (rgb >> 5 & 7);
+}
 
-  rows.forEach((row, index) => {
-    const rare = row.count <= Math.max(3, total * (0.006 + level * 0.003));
-    const target = rows.slice(0, index).find((candidate) =>
-      areSimilarColors(row.color, candidate.color, level, rare),
+function sampleCells(samples: Int32Array, width: number, height: number, side: number, cartoon: boolean, exact: Map<number, Swatch>) {
+  const tones: (Tone | null)[] = [];
+  const values = new Int32Array(side * side);
+  const bins = new Uint8Array(512);
+  const ink = new Uint8Array(width * height);
+  const coverage = new Uint8Array(width * height);
+  const dark = new Uint8Array(cartoon ? ink.length : 0);
+  const marks = new Uint32Array(dark.length);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      let count = 0;
+      let peak = 0;
+      let mode = 0;
+      let black = 0;
+      if (cartoon) bins.fill(0);
+      for (let sy = 0; sy < side; sy++) {
+        const start = ((y * side + sy) * width + x) * side;
+        for (let sx = 0; sx < side; sx++) {
+          const rgb = samples[start + sx];
+          if (rgb < 0) continue;
+          values[count++] = rgb;
+          if (!cartoon) continue;
+          const bin = colorBin(rgb);
+          if (++bins[bin] > peak) {
+            peak = bins[bin];
+            mode = rgb;
+          }
+          // Record the strongest dark cluster separately from pure black ink.
+          if ((rgb & 0xc0c0c0) === 0 && bins[bin] > dark[tones.length]) {
+            dark[tones.length] = bins[bin];
+            marks[tones.length] = rgb;
+          }
+          if ((rgb & 0xf8f8f8) === 0) black++;
+        }
+      }
+      if (black >= 2) ink[tones.length] = bins[0];
+      coverage[tones.length] = count;
+      if (count < values.length * (cartoon ? .28 : .48)) {
+        tones.push(null);
+        continue;
+      }
+
+      // Keep a small central dot only when all eight neighboring centers agree on the fill.
+      if (cartoon && count === values.length && peak <= count * 2 / 3 && x > 0 && x < width - 1) {
+        const center = values[count >> 1];
+        if (center !== mode && bins[colorBin(center)] >= count / 3) {
+          const stride = width * side;
+          const origin = (y * side + (side >> 1)) * stride + x * side + (side >> 1);
+          if (surrounding(0, stride).every(d => samples[origin + d * side] === mode)) mode = center;
+        }
+      }
+
+      // Illustrations use a local mode to keep ink and fill separate. Photos use the area mean.
+      let r = 0, g = 0, b = 0, n = 0;
+      for (let i = 0; i < count; i++) {
+        const rgb = values[i];
+        const red = rgb >> 16, green = rgb >> 8 & 255, blue = rgb & 255;
+        if (cartoon && ((mode >> 16) - red) ** 2 + ((mode >> 8 & 255) - green) ** 2 + ((mode & 255) - blue) ** 2 > 48 ** 2) continue;
+        r += red;
+        g += green;
+        b += blue;
+        n++;
+      }
+      r = Math.round(r / n);
+      g = Math.round(g / n);
+      b = Math.round(b / n);
+      // Anchor neutral white and black, without losing off-white or charcoal.
+      const max = Math.max(r, g, b);
+      const min = Math.min(r, g, b);
+      if (max <= 8 || (max <= 18 && black >= n * .2)) r = g = b = 0;
+      if (min >= 250 && max - min <= 2) {
+        r = 254;
+        g = b = 255;
+      }
+      const match = exact.get(r << 16 | g << 8 | b);
+      const tone = match ?? oklab(r, g, b);
+      if (cartoon && !match) {
+        const boost = Math.min(.15, 1.2 / Math.max(1, Math.hypot(tone.a, tone.b)));
+        tone.a *= 1 + boost;
+        tone.b *= 1 + boost;
+        tone.l += Math.min(.8, Math.hypot(tone.a, tone.b) * .09);
+      }
+      tones.push(tone);
+    }
+  }
+  if (cartoon) {
+    restoreDetails(tones, width, dark, marks, side * side, exact);
+    refineEdges(tones, width, coverage, ink, side * side, exact.get(0));
+  }
+  return { tones, ink };
+}
+
+// Keep just the strongest cell of a small dot, even across a grid corner.
+// A stroke extending beyond the immediate neighbors isn't a dot.
+function isolatedMark(dark: Uint8Array, i: number, w: number, area: number) {
+  const x = i % w;
+  for (let dy = -2; dy <= 2; dy++) {
+    for (let dx = -2; dx <= 2; dx++) {
+      if (x + dx < 0 || x + dx >= w) continue;
+      const j = i + dy * w + dx;
+      if (!dark[j]) continue;
+      if (dark[j] > dark[i] || (dark[j] === dark[i] && j < i)) return false;
+      if (Math.max(Math.abs(dx), Math.abs(dy)) === 2 && dark[j] >= area * .1) return false;
+    }
+  }
+  return true;
+}
+
+function restoreDetails(tones: (Tone | null)[], w: number, dark: Uint8Array, marks: Uint32Array, area: number, exact: Map<number, Swatch>) {
+  for (let i = 0; i < tones.length; i++) {
+    const n = dark[i], fill = tones[i];
+    if (!fill || fill.l < 39 || n < area * .13 || n >= area * .55) continue;
+    const x = i % w;
+    const left = x ? dark[i - 1] : 0, right = x < w - 1 ? dark[i + 1] : 0;
+    const up = dark[i - w] ?? 0, down = dark[i + w] ?? 0;
+    // Require support along a thin stroke and a peak across it.
+    const stroke = n >= area * .28 && (
+      (n > left && n >= right && Math.min(up, down) >= area * .2) ||
+      (n > up && n >= down && Math.min(left, right) >= area * .2)
     );
-    if (target) replacements.set(row.colorId, replacements.get(target.colorId) ?? target.colorId);
-  });
-
-  if (replacements.size === 0) return cells;
-  return cells.map((colorId) => (colorId ? replacements.get(colorId) ?? colorId : null));
+    if (!stroke && !isolatedMark(dark, i, w, area)) continue;
+    const rgb = marks[i];
+    const mark = exact.get(rgb) ?? oklab(rgb >> 16, rgb >> 8 & 255, rgb & 255);
+    if (fill.l - mark.l > 17) tones[i] = mark;
+  }
 }
 
-function areSimilarColors(
-  from: PaletteColor | undefined,
-  to: PaletteColor | undefined,
-  strength: number,
-  rare: boolean,
-): boolean {
-  if (!from || !to || from.id === to.id) return false;
-  const level = Math.max(0, Math.min(4, Math.round(strength)));
-  const baseThreshold = [0, 26, 42, 62, 84][level];
-  if (baseThreshold <= 0) return false;
-  const fromChroma = colorChroma(from.rgb);
-  const toChroma = colorChroma(to.rgb);
-  const fromLuminance = luminance(from.rgb);
-  const toLuminance = luminance(to.rgb);
-  const distance = colorDistance(from.rgb, to.rgb);
-  const saturationMismatch = Math.abs(fromChroma - toChroma);
-  const luminanceMismatch = Math.abs(fromLuminance - toLuminance);
-  const bothDark = fromLuminance < 84 && toLuminance < 84;
-  const bothLightNeutral = fromLuminance > 188 && toLuminance > 188 && fromChroma < 46 && toChroma < 46;
-  const bothMuted = fromLuminance > 96 && toLuminance > 96 && fromChroma < 82 && toChroma < 82;
-  let threshold = baseThreshold * (rare ? 1.45 : 1);
-  if (bothDark || bothLightNeutral || bothMuted) threshold *= 1.15;
-  if (fromChroma > 78 || toChroma > 78) threshold *= 0.7;
-  if (saturationMismatch > 56) threshold *= 0.58;
-  if (luminanceMismatch > 86 && !bothDark) threshold *= 0.55;
-  return distance <= threshold;
-}
+function refineEdges(tones: (Tone | null)[], w: number, coverage: Uint8Array, ink: Uint8Array, area: number, line?: Swatch) {
+  // Retain a thin stroke, but don't thicken an already solid silhouette.
+  const solid = area * .48;
+  const tapers = (a: number, b: number) => Math.max(a, b) >= solid && Math.min(a, b) < area * .28;
+  for (let i = 0; i < tones.length; i++) {
+    if (!tones[i] || coverage[i] >= solid) continue;
+    const x = i % w;
+    const left = x ? coverage[i - 1] : 0;
+    const right = x < w - 1 ? coverage[i + 1] : 0;
+    const up = coverage[i - w] ?? 0;
+    const down = coverage[i + w] ?? 0;
+    if (tapers(left, right) || tapers(up, down)) tones[i] = null;
+  }
 
-function neighborColorIds(cells: Array<string | null>, width: number, height: number, x: number, y: number): Array<string | null> {
-  const result: Array<string | null> = [];
-  for (let dy = -1; dy <= 1; dy += 1) {
-    for (let dx = -1; dx <= 1; dx += 1) {
-      if (dx === 0 && dy === 0) continue;
-      const nx = x + dx;
-      const ny = y + dy;
-      if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
-      result.push(cells[ny * width + nx]);
+  if (!line) return;
+  // Compression can tint parts of a black stroke. Require nearby original ink
+  // so genuinely dark fills and exact palette matches keep their own color.
+  for (let i = 0; i < tones.length; i++) {
+    const t = tones[i];
+    if (!t || 'id' in t || t.l > 17.5 || Math.hypot(t.a, t.b) > 4) continue;
+    const x = i % w;
+    for (let row = i - w; row <= i + w; row += w) {
+      if (ink[row] >= solid || (x && ink[row - 1] >= solid) || (x < w - 1 && ink[row + 1] >= solid)) {
+        tones[i] = line;
+        break;
+      }
     }
   }
-  return result;
-}
-
-function majorityColor(colors: Array<string | null>): { colorId: string | null; count: number } {
-  const counts = new Map<string, number>();
-  colors.forEach((colorId) => {
-    if (!colorId) return;
-    counts.set(colorId, (counts.get(colorId) ?? 0) + 1);
-  });
-  return [...counts.entries()]
-    .map(([colorId, count]) => ({ colorId, count }))
-    .sort((a, b) => b.count - a.count)[0] ?? { colorId: null, count: 0 };
-}
-
-function isBackgroundSample(
-  alpha: number,
-  rgb: [number, number, number],
-  options: ConvertOptions,
-  detectedBackgroundColor: [number, number, number],
-): boolean {
-  if (alpha < 24) return true;
-  if (options.backgroundMode === 'keep') return false;
-  const distance = Math.sqrt(
-    (rgb[0] - detectedBackgroundColor[0]) ** 2 +
-      (rgb[1] - detectedBackgroundColor[1]) ** 2 +
-      (rgb[2] - detectedBackgroundColor[2]) ** 2,
-  );
-  return distance <= options.tolerance;
-}
-
-function luminance(rgb: [number, number, number]): number {
-  return 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
-}
-
-function colorChroma(rgb: [number, number, number]): number {
-  return Math.max(...rgb) - Math.min(...rgb);
-}
-
-function simplifySourceRgb(rgb: [number, number, number], strength: number): [number, number, number] {
-  const level = Math.max(0, Math.min(4, Math.round(strength)));
-  if (level === 0) return rgb;
-  const channelStep = [1, 5, 9, 14, 20][level];
-  const neutralThreshold = [0, 8, 14, 20, 28][level];
-  const chroma = colorChroma(rgb);
-  if (chroma <= neutralThreshold) {
-    const value = quantizeChannel(luminance(rgb), channelStep);
-    return [value, value, value];
+  // A small round dot (e.g. an eye) can leave a jagged fringe on an otherwise flat fill.
+  for (let i = w; i < tones.length - w; i++) {
+    if (tones[i] !== line || ink[i] < area * .82 || i % w === 0 || i % w === w - 1) continue;
+    if (tones[i - w] === line && tones[i + w] === line) continue;
+    const around = surrounding(i, w);
+    const fringe = around.filter(j => tones[j] === line);
+    if (!fringe.length || fringe.length > 2 || (fringe.length === 2 && fringe[0] + fringe[1] === 2 * i)) continue;
+    if (fringe.some(j => !ink[j] || ink[j] > area * .62)) continue;
+    const fill = around.map(j => tones[j]).find(t => t !== line);
+    if (fill && around.every(j => {
+      const t = tones[j];
+      return t === line || (t && distance(t, fill) < 8 ** 2);
+    })) {
+      for (const j of fringe) tones[j] = fill;
+    }
   }
-  return [
-    quantizeChannel(rgb[0], channelStep),
-    quantizeChannel(rgb[1], channelStep),
-    quantizeChannel(rgb[2], channelStep),
-  ];
 }
 
-function quantizeChannel(value: number, step: number): number {
-  return Math.max(0, Math.min(255, Math.round(value / step) * step));
-}
-
-function clampStrength(value: number): number {
-  return Math.max(0, Math.min(4, Math.round(value)));
-}
-
-function estimateBackgroundColor(data: Uint8ClampedArray, width: number, height: number): [number, number, number] {
-  const samples: Array<[number, number, number]> = [];
-  const maxSamplesPerEdge = 80;
-  const xStep = Math.max(1, Math.floor(width / maxSamplesPerEdge));
-  const yStep = Math.max(1, Math.floor(height / maxSamplesPerEdge));
-
-  for (let x = 0; x < width; x += xStep) {
-    pushOpaqueSample(samples, data, width, x, 0);
-    pushOpaqueSample(samples, data, width, x, height - 1);
-  }
-  for (let y = 0; y < height; y += yStep) {
-    pushOpaqueSample(samples, data, width, 0, y);
-    pushOpaqueSample(samples, data, width, width - 1, y);
+function closeOutlines(beads: Bead[], w: number, ink: Uint8Array, area: number, exact: Map<number, Swatch>, whiteBackdrop: boolean) {
+  const line = exact.get(0);
+  const white = exact.get(0xfeffff);
+  if (!line || !white || !beads.includes(line)) return;
+  // Bridge interrupted lines where the original actually contains ink.
+  for (let i = 0; i < beads.length; i++) {
+    if (ink[i] < area * .18 || beads[i] === line) continue;
+    const x = i % w;
+    const left = x > 0 && beads[i - 1] === line;
+    const right = x < w - 1 && beads[i + 1] === line;
+    const above = beads[i - w] === line;
+    const below = beads[i + w] === line;
+    if ((left && right && !above && !below) || (above && below && !left && !right)) beads[i] = line;
   }
 
-  if (samples.length === 0) return [255, 255, 255];
+  // At a white/empty boundary, favor the cell with better ink coverage.
+  const outline = (i: number, j: number) => {
+    if ((beads[i] === white && !beads[j]) || (!beads[i] && beads[j] === white)) {
+      const k = ink[i] >= ink[j] ? i : j;
+      if (ink[k] >= area * .12) beads[k] = line;
+    }
+  };
+  for (let i = 0; i < beads.length; i++) {
+    if (i % w) outline(i, i - 1);
+    if (i >= w) outline(i, i - w);
+  }
 
-  const buckets = new Map<string, { rgb: [number, number, number]; count: number }>();
-  samples.forEach((rgb) => {
-    const key = rgb.map((channel) => Math.round(channel / 16) * 16).join(',');
-    const bucket = buckets.get(key) ?? { rgb: [0, 0, 0], count: 0 };
-    bucket.rgb[0] += rgb[0];
-    bucket.rgb[1] += rgb[1];
-    bucket.rgb[2] += rgb[2];
-    bucket.count += 1;
-    buckets.set(key, bucket);
-  });
-
-  const best = [...buckets.values()].sort((a, b) => b.count - a.count)[0];
-  return [
-    Math.round(best.rgb[0] / best.count),
-    Math.round(best.rgb[1] / best.count),
-    Math.round(best.rgb[2] / best.count),
-  ];
+  // A white fill next to the removed white background can be a narrow
+  // pen lift sealed during the flood. Close it only between inked edges.
+  if (!whiteBackdrop) return;
+  for (const step of [1, -1]) {
+    for (let i = step > 0 ? w : beads.length - w - 1; i >= w && i < beads.length - w; i += step) {
+      if (beads[i] !== white || i % w === 0 || i % w === w - 1) continue;
+      if (beads[i - w] && beads[i + w] && beads[i - 1] && beads[i + 1]) continue;
+      const ends = surrounding(i, w).filter(j => ink[j] >= area * .12 || beads[j] === line);
+      if (ends.length >= 2) beads[i] = line;
+    }
+  }
 }
 
-function pushOpaqueSample(
-  samples: Array<[number, number, number]>,
-  data: Uint8ClampedArray,
-  width: number,
-  x: number,
-  y: number,
-): void {
-  const index = (y * width + x) * 4;
-  if (data[index + 3] < 24) return;
-  samples.push([data[index], data[index + 1], data[index + 2]]);
+function surrounding(i: number, w: number) {
+  return [i - w - 1, i - w, i - w + 1, i - 1, i + 1, i + w - 1, i + w, i + w + 1];
+}
+
+// OKLab scaled to 0–100. The linear-light table is shared by all conversions.
+const linear = Array.from({ length: 256 }, (_, byte) => {
+  const v = byte / 255;
+  return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4;
+});
+
+function oklab(red: number, green: number, blue: number): Tone {
+  const r = linear[red], g = linear[green], b = linear[blue];
+  const l = Math.cbrt(.41222147 * r + .53633254 * g + .05144599 * b);
+  const m = Math.cbrt(.2119035 * r + .68069955 * g + .10739696 * b);
+  const s = Math.cbrt(.08830246 * r + .28171884 * g + .6299787 * b);
+  const aAxis = 100 * (1.9779985 * l - 2.4285922 * m + .4505937 * s);
+  const bAxis = 100 * (.02590404 * l + .78277177 * m - .80867577 * s);
+  // Penalize color casts more strongly in neutral grays.
+  const weight = 1.55 + 4 / (1 + .22 * (aAxis * aAxis + bAxis * bAxis));
+  return { l: 100 * (.21045426 * l + .79361779 * m - .00407205 * s), a: aAxis, b: bAxis, weight };
+}
+
+function distance(x: Tone, y: Tone) {
+  return (x.l - y.l) ** 2 + x.weight * ((x.a - y.a) ** 2 + (x.b - y.b) ** 2);
+}
+
+function nearest(tone: Tone, colors: Swatch[]) {
+  let best = colors[0];
+  let error = Infinity;
+  for (const color of colors) {
+    const d = distance(tone, color);
+    if (d < error) {
+      best = color;
+      error = d;
+    }
+  }
+  return best;
+}
+
+// Select real palette entries by the total squared error each new color saves.
+// Working on the histogram bounds the search by the palette size, not the board size.
+function selectPalette(tones: (Tone | null)[], colors: Swatch[], limit: number, cartoon: boolean) {
+  const counts = new Map<Swatch, number>();
+  const exact = new Set<Swatch>();
+  let filled = 0;
+  for (const tone of tones) {
+    if (!tone) continue;
+    filled++;
+    const color = 'id' in tone ? tone as Swatch : nearest(tone, colors);
+    if (tone === color) exact.add(color);
+    counts.set(color, (counts.get(color) ?? 0) + 1);
+  }
+  const rows = [...counts].map(([color, count]) => ({ color, count, cost: 1e4 }));
+  // An extra shade should save enough error to justify another bag of beads.
+  const minGain = cartoon ? Math.min(6000, filled * .9) : 0;
+  const selected: Swatch[] = [];
+  const add = (color: Swatch) => {
+    selected.push(color);
+    for (const row of rows) row.cost = Math.min(row.cost, distance(row.color, color));
+  };
+  for (const row of rows) {
+    if (limit >= 2 && (row.color.id === 'mard-h7' || row.color.id === 'mard-h2')) add(row.color);
+  }
+  while (selected.length < limit) {
+    let best;
+    let gain = 0;
+    for (const { color, cost, count } of rows) {
+      if (!cost) continue;
+      if (cost < 22 ** 2 && cost * count < minGain && !exact.has(color)) continue;
+      let score = 0;
+      for (const row of rows) score += row.count * Math.max(0, row.cost - distance(row.color, color));
+      if (score > gain) {
+        best = color;
+        gain = score;
+      }
+    }
+    if (!best) break;
+    add(best);
+  }
+  return selected;
+}
+
+// A small local color error is worthwhile when it joins an existing patch.
+// Strong edges and contrasting details cost more to change than they can save.
+function smooth(beads: Bead[], tones: (Tone | null)[], w: number, strength: number) {
+  const penalty = 32 + (strength ?? 0) * 5;
+  const neighbors = new Map<Swatch, number>();
+  for (const step of [1, -1]) {
+    for (let i = step > 0 ? 0 : beads.length - 1; i >= 0 && i < beads.length; i += step) {
+      const current = beads[i], tone = tones[i];
+      if (!current || !tone || current === tone) continue;
+      neighbors.clear();
+      const x = i % w;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if ((!dx && !dy) || x + dx < 0 || x + dx >= w) continue;
+          const j = i + dx + dy * w;
+          const color = beads[j], neighbor = tones[j];
+          if (!color || !neighbor) continue;
+          const support = (dx && dy ? .35 : 1) / (1 + distance(tone, neighbor) / 144);
+          neighbors.set(color, (neighbors.get(color) ?? 0) + support);
+        }
+      }
+      let best = distance(tone, current) - penalty * (neighbors.get(current) ?? 0);
+      for (const [color, support] of neighbors) {
+        const cost = distance(tone, color) - penalty * support;
+        if (cost < best) {
+          beads[i] = color;
+          best = cost;
+        }
+      }
+    }
+  }
 }
