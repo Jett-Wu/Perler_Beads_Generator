@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="232" height="50" viewBox="0 0 232 50" role="img" aria-label="Open the editor">
+  <rect width="232" height="50" rx="14" fill="#08765f"/>
+  <g fill="none" stroke-width="3.5">
+    <circle cx="22" cy="20" r="3.5" stroke="#ffb574"/>
+    <circle cx="33" cy="20" r="3.5" stroke="#fff4d9"/>
+    <circle cx="22" cy="31" r="3.5" stroke="#fff4d9"/>
+    <circle cx="33" cy="31" r="3.5" stroke="#a2edd2"/>
+  </g>
+  <text x="116" y="31.5" text-anchor="middle" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="white">Open the editor</text>
+  <path d="M198 32l14-14m-12 0h12v12" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
